@@ -77,6 +77,7 @@ CREATE INDEX IF NOT EXISTS ws_documents_project ON documents(project_id);
 CREATE INDEX IF NOT EXISTS ws_messages_chat ON messages(chat_id);
 CREATE INDEX IF NOT EXISTS ws_reports_version ON reports(version_id);
 CREATE INDEX IF NOT EXISTS ws_jobs_status ON jobs(status);
+CREATE INDEX IF NOT EXISTS ws_jobs_chat ON jobs(chat_id);
 """
 
 

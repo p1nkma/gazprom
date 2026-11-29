@@ -15,6 +15,7 @@ from .workspace_contracts import (
     Job,
     JobAccepted,
     JobInput,
+    JobStatus,
     Message,
     Project,
     ProjectDetail,
@@ -313,6 +314,20 @@ class WorkspaceCommands:
                 encode(body),
                 JobAccepted,
                 start,
+            )
+
+    def jobs(
+        self, chat_id: UUID, limit: int, status: JobStatus | None
+    ) -> list[Job]:
+        with self.store.connect() as db:
+            require(db, "chats", chat_id, Chat)
+            query = "SELECT data FROM jobs WHERE chat_id = ?"
+            args: tuple[str, ...] = (str(chat_id),)
+            if status is not None:
+                query += " AND status = ?"
+                args += (status,)
+            return list_records(
+                db, query + " ORDER BY rowid DESC LIMIT ?", (*args, limit), Job
             )
 
     def job(self, id: UUID) -> Job:
