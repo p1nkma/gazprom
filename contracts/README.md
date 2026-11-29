@@ -10,6 +10,8 @@
 |---|---|
 | `GET /projects`, `POST /projects` | Список или создание проекта из `{name}`. |
 | `GET /projects/{project_id}` | Проект с массивами `chats` и `documents`. У документа есть `current_version_id`. |
+| `GET /documents/{document_id}` | Документ по ID с названием и текущей версией. |
+| `POST /documents/{document_id}/rename` | Меняет название из `{name}` и возвращает `Document`. Переименование сохраняет текущую версию и исходный файл. |
 | `GET/POST /projects/{project_id}/chats`, `GET /chats/{chat_id}` | Список и создание `{title}`. Детали чата включают `messages[]` в порядке записи. |
 | `POST /chats/{chat_id}/uploads` | Multipart `file`, `synthetic=true` и опциональный `text`. Ответ 201 `{document,version,preview_href,message_id}`. Превью доступно сразу. |
 | `POST /chats/{chat_id}/generate` | `{text,profile_id?,synthetic?}` → 202 `{job_id,message_id}`. `profile_id` по умолчанию `demo-1`. |

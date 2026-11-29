@@ -15,6 +15,8 @@ from .workspace_contracts import (
     Chat,
     ChatDetail,
     ChatInput,
+    Document,
+    DocumentRename,
     GenerationInput,
     Job,
     JobAccepted,
@@ -61,6 +63,14 @@ def workspace_router(
     @router.get("/projects/{project_id}")
     def get_project(project_id: UUID) -> ProjectDetail:
         return commands.project(project_id)
+
+    @router.get("/documents/{document_id}")
+    def get_document(document_id: UUID) -> Document:
+        return commands.document(document_id)
+
+    @router.post("/documents/{document_id}/rename")
+    def rename_document(document_id: UUID, body: DocumentRename, key: Key) -> Document:
+        return commands.rename_document(document_id, body, key)
 
     @router.get("/projects/{project_id}/chats")
     def list_chats(project_id: UUID) -> list[Chat]:

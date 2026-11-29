@@ -39,6 +39,10 @@ class Chat(ChatInput):
     updated_at: datetime
 
 
+class DocumentRename(Contract):
+    name: Name
+
+
 class Document(Contract):
     id: UUID
     project_id: UUID
