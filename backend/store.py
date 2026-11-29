@@ -23,6 +23,22 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def replay_run(
+    connection: sqlite3.Connection, origin: str, key: str | None, fingerprint: str
+) -> RunResult | None:
+    if key is None:
+        return None
+    row = connection.execute(
+        "SELECT fingerprint, result FROM runs WHERE origin = ? AND request_key = ?",
+        (origin, key),
+    ).fetchone()
+    if row is None:
+        return None
+    if row[0] != fingerprint:
+        raise ApiError(409, "idempotency_conflict", "Ключ уже занят другим запросом")
+    return RunResult.model_validate_json(row[1])
+
+
 class Store:
     def __init__(self, directory: Path):
         self.artifacts = directory / "artifacts"
@@ -55,51 +71,42 @@ class Store:
         key: str | None,
         fingerprint: str,
     ) -> RunResult:
-        published = None
-        try:
-            with closing(sqlite3.connect(self.database)) as connection, connection:
-                connection.execute("BEGIN IMMEDIATE")
-                if key is not None:
-                    row = connection.execute(
-                        "SELECT fingerprint, result FROM runs WHERE origin = ? AND request_key = ?",
-                        (origin, key),
-                    ).fetchone()
-                    if row:
-                        if row[0] != fingerprint:
-                            raise ApiError(
-                                409,
-                                "idempotency_conflict",
-                                "Ключ уже занят другим запросом",
-                            )
-                        return RunResult.model_validate_json(row[1])
-
-                with TemporaryDirectory(dir=self.artifacts, prefix=".pending-") as temp:
-                    staging = Path(temp)
-                    result = self.prepare(staging, origin, intent, svg, ratio_source)
-                    destination = self.artifacts / str(result.version.id)
-                    staging.rename(destination)
-                    published = destination
-                    connection.execute(
-                        """
-                        INSERT INTO runs
-                            (version_id, report_id, intent_id, origin, request_key, fingerprint, result)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                        (
-                            str(result.version.id),
-                            str(result.report.id),
-                            str(intent.id) if intent else None,
-                            origin,
-                            key,
-                            fingerprint,
-                            result.model_dump_json(by_alias=True),
-                        ),
-                    )
-            return result
-        except Exception:
-            if published is not None:
-                shutil.rmtree(published)
-            raise
+        with closing(sqlite3.connect(self.database)) as connection:
+            if cached := replay_run(connection, origin, key, fingerprint):
+                return cached
+            with TemporaryDirectory(dir=self.artifacts, prefix=".pending-") as temp:
+                staging = Path(temp)
+                result = self.prepare(staging, origin, intent, svg, ratio_source)
+                published = None
+                try:
+                    with connection:
+                        connection.execute("BEGIN IMMEDIATE")
+                        if cached := replay_run(connection, origin, key, fingerprint):
+                            return cached
+                        destination = self.artifacts / str(result.version.id)
+                        staging.rename(destination)
+                        published = destination
+                        connection.execute(
+                            """
+                            INSERT INTO runs
+                                (version_id, report_id, intent_id, origin, request_key, fingerprint, result)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                str(result.version.id),
+                                str(result.report.id),
+                                str(intent.id) if intent else None,
+                                origin,
+                                key,
+                                fingerprint,
+                                result.model_dump_json(by_alias=True),
+                            ),
+                        )
+                except BaseException:
+                    if published is not None:
+                        shutil.rmtree(published, ignore_errors=True)
+                    raise
+                return result
 
     def prepare(
         self,
