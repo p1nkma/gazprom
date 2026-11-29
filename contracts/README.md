@@ -22,6 +22,7 @@
 | `GET /versions/{id}/exports/{format}`, `GET /versions/{id}/reports` | Экспорт исходника `svg`, `png`, `jpeg` по типу версии или сцены `json`. Список отчётов относится к этой версии. |
 | `GET /reports/{id}`, `GET /reports/{id}/exports/{json,html}` | Отчёт по ID. JSON и HTML используют одну сохранённую запись. |
 | `POST /documents/{id}/versions` | Ручная версия из `{expected_version_id,operations[]}` → 201 `Version`, `origin: "manual"`. |
+| `GET /documents/{id}/versions` | История документа рабочего пространства от новых версий к старым. Возвращает массив `Version`. Размер страницы задаёт `limit` (1–100, по умолчанию 25). Для следующей страницы передайте ID последней полученной версии в `before`. Пустой массив означает конец истории. Неизвестный документ или курсор вне его истории даёт 404. |
 | `GET /patches/{id}`, `GET /patches/{id}/preview` | Предложение и предпросмотр SVG. Опциональный повторяемый параметр `operation_ids` выбирает операции превью. |
 | `POST /patches/{id}/apply`, `POST /patches/{id}/undo` | `{expected_version_id,operation_ids?}` → 201 `Version`. Без списка используется весь доступный пакет. |
 

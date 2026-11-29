@@ -132,6 +132,14 @@ def workspace_router(
     def list_reports(version_id: UUID) -> list[AuditReport]:
         return commands.reports(version_id)
 
+    @router.get("/documents/{document_id}/versions")
+    def list_versions(
+        document_id: UUID,
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+        before: UUID | None = None,
+    ) -> list[Version]:
+        return commands.versions(document_id, limit, before)
+
     @router.post("/documents/{document_id}/versions", status_code=201)
     def create_version(document_id: UUID, body: ManualInput, key: Key) -> Version:
         return edits.manual(document_id, body, key)

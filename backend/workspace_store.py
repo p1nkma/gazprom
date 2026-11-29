@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS workspace_replays(
 );
 CREATE INDEX IF NOT EXISTS ws_chats_project ON chats(project_id);
 CREATE INDEX IF NOT EXISTS ws_documents_project ON documents(project_id);
+CREATE INDEX IF NOT EXISTS ws_versions_document ON versions(document_id);
 CREATE INDEX IF NOT EXISTS ws_messages_chat ON messages(chat_id);
 CREATE INDEX IF NOT EXISTS ws_reports_version ON reports(version_id);
 CREATE INDEX IF NOT EXISTS ws_jobs_status ON jobs(status);
