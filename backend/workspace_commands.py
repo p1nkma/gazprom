@@ -138,6 +138,29 @@ class WorkspaceCommands:
             )
         return ProjectDetail(**project.model_dump(), chats=chats, documents=documents)
 
+    def versions(
+        self, document_id: UUID, limit: int, before: UUID | None
+    ) -> list[Version]:
+        with self.store.connect() as db, db:
+            db.execute("BEGIN")
+            require(db, "documents", document_id, Document)
+            query = "SELECT data FROM versions WHERE document_id = ?"
+            args: list[str | int] = [str(document_id)]
+            if before is not None:
+                cursor = db.execute(
+                    "SELECT rowid FROM versions WHERE document_id = ? AND id = ?",
+                    (str(document_id), str(before)),
+                ).fetchone()
+                if cursor is None:
+                    raise ApiError(
+                        404, "not_found", "Версия не найдена в истории документа"
+                    )
+                query += " AND rowid < ?"
+                args.append(cursor[0])
+            return list_records(
+                db, query + " ORDER BY rowid DESC LIMIT ?", (*args, limit), Version
+            )
+
     def create_chat(self, project_id: UUID, body: ChatInput, key: str) -> Chat:
         with self.store.write() as (db, _):
             require(db, "projects", project_id, Project)
