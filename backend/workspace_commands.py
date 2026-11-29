@@ -1,7 +1,7 @@
 from pathlib import PurePosixPath
 from uuid import UUID, uuid4
 
-from .contracts import Intent, MaterialType, Version
+from .contracts import AuditReport, Intent, MaterialType, Version
 from .errors import ApiError
 from .store import digest
 from .workspace_contracts import (
@@ -27,6 +27,7 @@ from .workspace_store import (
     WorkspaceStore,
     append_message,
     encode,
+    fetch,
     get_intent,
     idempotent,
     list_records,
@@ -405,17 +406,17 @@ class WorkspaceCommands:
                 start,
             )
 
-    def reports(self, version_id: UUID):
-        from .contracts import AuditReport
-
+    def reports(self, version_id: UUID) -> list[AuditReport]:
         with self.store.connect() as db:
-            require(db, "versions", version_id, Version)
-            return list_records(
-                db,
-                "SELECT data FROM reports WHERE version_id = ? ORDER BY rowid",
-                (str(version_id),),
-                AuditReport,
-            )
+            if fetch(db, "versions", version_id, Version) is not None:
+                return list_records(
+                    db,
+                    "SELECT data FROM reports WHERE version_id = ? ORDER BY rowid",
+                    (str(version_id),),
+                    AuditReport,
+                )
+        version = self.store.legacy.version(version_id)
+        return [self.store.legacy.report(version.report_id)] if version.report_id else []
 
     def get_job_intent(self, job: Job) -> Intent | None:
         if job.intent_ref is None:
