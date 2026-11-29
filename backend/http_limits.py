@@ -27,20 +27,34 @@ class RequestLimit:
         if scope["method"] != "POST":
             await self.app(scope, receive, send)
             return
+
+        async def reject_oversized() -> None:
+            response = JSONResponse(
+                {
+                    "code": "request_too_large",
+                    "message": "Превышен лимит тела запроса",
+                    "details": None,
+                },
+                status_code=413,
+            )
+            await response(scope, receive, send)
+
+        declared_size = request.headers.get("content-length", "")
+        if declared_size.isascii() and declared_size.isdecimal():
+            # Compare normalized decimal strings even for very long headers.
+            digits = declared_size.lstrip("0") or "0"
+            limit_digits = str(self.limit)
+            if (len(digits), digits) > (len(limit_digits), limit_digits):
+                await reject_oversized()
+                return
+
         buffered = bytearray()
         while True:
             message = await receive()
             if message["type"] == "http.disconnect":
                 return
             if len(buffered) + len(message.get("body", b"")) > self.limit:
-                await JSONResponse(
-                    {
-                        "code": "request_too_large",
-                        "message": "Превышен лимит тела запроса",
-                        "details": None,
-                    },
-                    status_code=413,
-                )(scope, receive, send)
+                await reject_oversized()
                 return
             buffered.extend(message.get("body", b""))
             if not message.get("more_body"):
