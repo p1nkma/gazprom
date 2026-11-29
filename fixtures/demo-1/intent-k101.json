@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "source": "structured_fixture",
+  "text": "колонна К-101 с датчиком уровня LT-101",
+  "objects": [
+    {"id": "k-101", "kind": "column", "tag": "К-101"},
+    {"id": "lt-101", "kind": "level_indicator", "tag": "LT-101"}
+  ],
+  "links": [
+    {"id": "level-attachment", "column_id": "k-101", "instrument_id": "lt-101"}
+  ]
+}

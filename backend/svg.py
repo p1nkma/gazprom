@@ -1,0 +1,604 @@
+import math
+import re
+from uuid import UUID
+from xml.etree import ElementTree as ET
+
+from defusedxml import ElementTree as SafeET
+from defusedxml.common import DefusedXmlException
+
+from .contracts import (
+    Bounds,
+    Edge,
+    Endpoint,
+    Evidence,
+    Intent,
+    Node,
+    Point,
+    Port,
+    Scene,
+    Scope,
+)
+from .errors import ApiError
+from .profile import CATALOG, VIEWPORT, ports_for
+
+SVG_NS = "http://www.w3.org/2000/svg"
+NS = f"{{{SVG_NS}}}"
+ET.register_namespace("", SVG_NS)
+ROLE_TO_KIND = {template.role: kind for kind, template in CATALOG.items()}
+STYLE = {"fill", "stroke", "stroke-width"}
+TEXT_STYLE = {"font-family", "font-size", "text-anchor", "dominant-baseline"}
+INHERITED_STYLE = STYLE | TEXT_STYLE
+GEOMETRY = {
+    "g": (),
+    "rect": ("x", "y", "width", "height"),
+    "circle": ("cx", "cy", "r"),
+    "line": ("x1", "y1", "x2", "y2"),
+    "text": ("x", "y"),
+}
+ATTRIBUTES = {
+    "g": INHERITED_STYLE | {"id"},
+    "rect": STYLE | {"id", "data-role"},
+    "circle": STYLE | {"id", "data-role"},
+    "line": STYLE | {"id", "data-role", "data-from", "data-to", "data-direction"},
+    "text": INHERITED_STYLE | {"id", "data-for", "data-role"},
+}
+IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
+NUMBER = re.compile(r"[+-]?(?:[0-9]*\.[0-9]+|[0-9]+\.?)(?:[Ee][+-]?[0-9]+)?")
+COLOR = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})|none")
+FONT_FAMILY = re.compile(r"[A-Za-zА-Яа-яЁё0-9 ,'\"._-]{1,80}")
+TRANSFORM = re.compile(r"(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^()]*)\)")
+SEPARATOR = re.compile(r"(?:\s*,\s*|\s+)")
+XML_HEADER = re.compile(r"^<\?xml\s[^?]*\?>")
+XML_ENCODING = re.compile(r"""\bencoding\s*=\s*(['"])([^'"]+)\1""")
+Matrix = tuple[float, float, float, float, float, float]
+IDENTITY: Matrix = (1, 0, 0, 1, 0, 0)
+MAX_ELEMENTS = 1000
+MAX_DEPTH = 32
+MAX_SVG_BYTES = 1024 * 1024
+
+
+def unsupported(message: str) -> ApiError:
+    return ApiError(400, "unsupported_svg", message)
+
+
+def number(raw: str) -> float:
+    if not NUMBER.fullmatch(raw):
+        raise unsupported("Ожидалось число в единицах viewBox")
+    value = float(raw)
+    if not math.isfinite(value) or abs(value) > 1_000_000:
+        raise unsupported("Координата вне диапазона учебного профиля")
+    return value
+
+
+def positive(value: float) -> float:
+    if value < 0.001:
+        raise unsupported("Минимальный положительный размер примитива - 0,001")
+    return value
+
+
+def multiply(left: Matrix, right: Matrix) -> Matrix:
+    a, b, c, d, e, f = left
+    g, h, i, j, k, l = right
+    result = (
+        a * g + c * h,
+        b * g + d * h,
+        a * i + c * j,
+        b * i + d * j,
+        a * k + c * l + e,
+        b * k + d * l + f,
+    )
+    if not all(math.isfinite(value) and abs(value) <= 1_000_000 for value in result):
+        raise unsupported("Преобразование SVG выходит за допустимый диапазон")
+    if abs(result[0] * result[3] - result[1] * result[2]) < 1e-12:
+        raise unsupported("Преобразование SVG должно сохранять двумерную геометрию")
+    return result
+
+
+def translation(x: float, y: float) -> Matrix:
+    return (1, 0, 0, 1, x, y)
+
+
+def transform_matrix(name: str, values: tuple[float, ...]) -> Matrix:
+    if name == "matrix" and len(values) == 6:
+        a, b, c, d, e, f = values
+        return a, b, c, d, e, f
+    if name == "translate" and len(values) in {1, 2}:
+        return translation(values[0], values[1] if len(values) == 2 else 0)
+    if name == "scale" and len(values) in {1, 2}:
+        return (values[0], 0, 0, values[-1], 0, 0)
+    if name == "rotate" and len(values) in {1, 3}:
+        angle = math.radians(values[0] % 360)
+        sine = math.sin(angle)
+        cosine = math.cos(angle)
+        sine = 0 if abs(sine) < 1e-15 else sine
+        cosine = 0 if abs(cosine) < 1e-15 else cosine
+        rotation = (cosine, sine, -sine, cosine, 0, 0)
+        if len(values) == 1:
+            return rotation
+        _, x, y = values
+        return multiply(multiply(translation(x, y), rotation), translation(-x, -y))
+    if name in {"skewX", "skewY"} and len(values) == 1:
+        tangent = math.tan(math.radians(values[0] % 180))
+        return (1, 0, tangent, 1, 0, 0) if name == "skewX" else (1, tangent, 0, 1, 0, 0)
+    raise unsupported("Неподдерживаемый набор параметров преобразования SVG")
+
+
+def parse_transform(raw: str) -> Matrix:
+    result = IDENTITY
+    position = 0
+    text = raw.strip()
+    for _ in range(16):
+        match = TRANSFORM.match(text, position)
+        if match is None:
+            break
+        name, parameters = match.groups()
+        values = tuple(map(number, SEPARATOR.split(parameters.strip())))
+        result = multiply(result, transform_matrix(name, values))
+        position = match.end()
+        if position == len(text):
+            return result
+        separator = SEPARATOR.match(text, position)
+        if separator is not None:
+            position = separator.end()
+    raise unsupported("Ожидался список до 16 поддерживаемых преобразований SVG")
+
+
+def transformed(point: Point, matrix: Matrix) -> Point:
+    x, y = point
+    a, b, c, d, e, f = matrix
+    return a * x + c * y + e, b * x + d * y + f
+
+
+def middle(bounds: Bounds) -> Point:
+    x, y, w, h = bounds
+    return x + w / 2, y + h / 2
+
+
+def port(kind: str, bounds: Bounds) -> Port:
+    expected = attachment_port(kind)
+    return next(item for item in ports_for(kind, bounds) if item.id == expected)
+
+
+def attachment_port(kind: str) -> str:
+    return {"column": "level-tap", "level_indicator": "signal"}.get(kind, "attachment")
+
+
+def evidence(artifact_id: UUID, element: str | None, bbox: Bounds | None) -> Evidence:
+    return Evidence(artifact_id=artifact_id, svg_element_id=element, bbox=bbox)
+
+
+def make_scene(intent: Intent, artifact_id: UUID) -> Scene:
+    nodes = []
+    for obj in intent.objects:
+        template = CATALOG[obj.kind]
+        nodes.append(
+            Node(
+                id=obj.id,
+                kind=obj.kind,
+                ugo_id=template.ugo_id,
+                tag_raw=obj.tag,
+                body_bounds=template.bounds if obj.kind == "column" else None,
+                rendered_bounds=template.bounds,
+                ports=[port(obj.kind, template.bounds)],
+                evidence=[evidence(artifact_id, obj.id, template.bounds)],
+            )
+        )
+    columns_and_instruments = {node.id: node for node in nodes}
+    link = intent.links[0]
+    column = columns_and_instruments[link.column_id].ports[0]
+    instrument = columns_and_instruments[link.instrument_id].ports[0]
+    points = (column.point, instrument.point)
+    edge = Edge(
+        id=link.id,
+        source=Endpoint(node_id=link.column_id, port_id=column.id),
+        to=Endpoint(node_id=link.instrument_id, port_id=instrument.id),
+        points=points,
+        evidence=[evidence(artifact_id, link.id, line_bounds(points))],
+    )
+    return Scene(viewport=VIEWPORT, nodes=nodes, edges=[edge])
+
+
+def coordinates(**values: float) -> dict[str, str]:
+    return {key: str(value) for key, value in values.items()}
+
+
+def export_svg(scene: Scene) -> bytes:
+    root = ET.Element(f"{NS}svg", viewBox=" ".join(map(str, scene.viewport)))
+    if scene.scope.frame_complete:
+        root.set("data-frame-complete", "true")
+    for edge in scene.edges:
+        if edge.source is None or edge.to is None:
+            raise ValueError("У генерируемой связи должны быть оба конца")
+        (x1, y1), (x2, y2) = edge.points
+        flow = edge.kind == "process_flow"
+        ET.SubElement(
+            root,
+            f"{NS}line",
+            {
+                "id": edge.id,
+                "data-role": "process-flow" if flow else "attachment",
+                "data-from": edge.source.node_id,
+                "data-to": edge.to.node_id,
+                "stroke": "#253046",
+                "stroke-width": "2",
+                **({"data-direction": edge.direction} if flow else {}),
+                **coordinates(x1=x1, y1=y1, x2=x2, y2=y2),
+            },
+        )
+    for node in scene.nodes:
+        template = CATALOG[node.kind]
+        x, y, w, h = node.rendered_bounds
+        cx, cy = middle(node.rendered_bounds)
+        geometry = (
+            coordinates(x=x, y=y, width=w, height=h)
+            if template.element == "rect"
+            else coordinates(cx=cx, cy=cy, r=w / 2)
+        )
+        ET.SubElement(
+            root,
+            f"{NS}{template.element}",
+            {
+                "id": node.id,
+                "data-role": template.role,
+                "fill": template.fill,
+                "stroke": "#253046",
+                "stroke-width": "2",
+                **geometry,
+            },
+        )
+        ET.SubElement(
+            root,
+            f"{NS}text",
+            {
+                "data-for": node.id,
+                "text-anchor": "middle",
+                "dominant-baseline": "middle",
+                "font-family": "sans-serif",
+                "font-size": "12",
+                "fill": "#253046",
+                **coordinates(x=cx, y=cy),
+            },
+        ).text = node.tag_raw
+    ET.indent(root)
+    return ET.tostring(root, encoding="utf-8")
+
+
+def parse_root(data: bytes) -> tuple[ET.Element, Bounds]:
+    if len(data) > MAX_SVG_BYTES:
+        raise ApiError(413, "file_too_large", "SVG должен занимать не более 1 МиБ")
+    try:
+        xml = data.decode("utf-8-sig")
+        declaration = XML_HEADER.match(xml)
+        if declaration:
+            encoding = XML_ENCODING.search(declaration[0])
+            if encoding and encoding[2].lower() != "utf-8":
+                raise ApiError(400, "invalid_svg", "Кодировка SVG должна быть UTF-8")
+        if "<?" in xml[declaration.end() if declaration else 0 :]:
+            raise unsupported("Инструкции обработки XML выходят за границы профиля")
+        root = SafeET.fromstring(
+            xml, forbid_dtd=True, forbid_entities=True, forbid_external=True
+        )
+    except (DefusedXmlException, ET.ParseError, UnicodeError, LookupError) as exc:
+        raise ApiError(
+            400, "invalid_svg", "Ожидался корректный UTF-8 SVG без DTD и сущностей"
+        ) from exc
+    if root.tag != f"{NS}svg":
+        raise ApiError(400, "invalid_svg", "Корневой элемент должен быть SVG")
+    if (
+        "viewBox" not in root.attrib
+        or root.attrib.keys() - {"viewBox", "data-frame-complete"}
+        or root.get("data-frame-complete", "false") not in {"false", "true"}
+        or (root.text or "").strip()
+    ):
+        raise unsupported(
+            "Корневой элемент должен содержать viewBox и допустимые атрибуты"
+        )
+    parts = SEPARATOR.split(root.attrib["viewBox"].strip())
+    if len(parts) != 4 or len(root) > MAX_ELEMENTS:
+        raise unsupported("Ожидался viewBox из четырёх чисел и до 1000 примитивов")
+    x, y, w, h = map(number, parts)
+    return root, (x, y, positive(w), positive(h))
+
+
+def validate_element(element: ET.Element) -> tuple[str, tuple[float, ...]]:
+    name = element.tag.removeprefix(NS)
+    if (
+        name not in GEOMETRY
+        or element.tag != NS + name
+        or (name != "g" and len(element))
+    ):
+        raise unsupported(
+            "Поддерживаются группы g и примитивы rect, circle, line, text"
+        )
+    attributes = element.attrib
+    if set(attributes).difference(ATTRIBUTES[name], GEOMETRY[name], {"transform"}):
+        raise unsupported(
+            "Атрибуты, стили или преобразования выходят за границы профиля"
+        )
+    if (element.tail or "").strip() or (
+        name != "text" and (element.text or "").strip()
+    ):
+        raise unsupported("Текст поддерживается внутри элемента text")
+    for key in ("id", "data-from", "data-to", "data-for"):
+        if key in attributes and not IDENTIFIER.fullmatch(attributes[key]):
+            raise unsupported("Некорректный идентификатор элемента или ссылки SVG")
+    for key in ("fill", "stroke"):
+        if key in attributes and not COLOR.fullmatch(attributes[key]):
+            raise unsupported(
+                "Поддерживается только заливка или обводка сплошным цветом"
+            )
+    for key in ("stroke-width", "font-size"):
+        if key in attributes:
+            positive(number(attributes[key]))
+    if "font-family" in attributes and not FONT_FAMILY.fullmatch(
+        attributes["font-family"]
+    ):
+        raise unsupported("Недопустимое семейство шрифтов SVG")
+    if "text-anchor" in attributes and attributes["text-anchor"] not in {
+        "start",
+        "middle",
+        "end",
+    }:
+        raise unsupported("Недопустимое значение text-anchor")
+    if "dominant-baseline" in attributes and attributes["dominant-baseline"] not in {
+        "auto",
+        "middle",
+        "central",
+        "alphabetic",
+        "hanging",
+        "mathematical",
+        "text-top",
+        "text-bottom",
+        "ideographic",
+        "text-after-edge",
+        "text-before-edge",
+    }:
+        raise unsupported("Недопустимое значение dominant-baseline")
+    if "data-direction" in attributes and attributes["data-direction"] not in {
+        "none",
+        "forward",
+    }:
+        raise unsupported("Недопустимое направление линии SVG")
+    if not all(key in attributes for key in GEOMETRY[name]):
+        raise unsupported("В примитиве отсутствуют обязательные координаты или размеры")
+    values = tuple(number(attributes[key]) for key in GEOMETRY[name])
+    for key in ("width", "height", "r"):
+        if key in attributes:
+            positive(number(attributes[key]))
+    return name, values
+
+
+def point_bounds(points: tuple[Point, ...]) -> Bounds:
+    xs, ys = zip(*points, strict=True)
+    x, y = min(xs), min(ys)
+    return x, y, max(xs) - x, max(ys) - y
+
+
+def shape_bounds(
+    name: str, values: tuple[float, ...], matrix: Matrix
+) -> tuple[Bounds, Bounds]:
+    if name == "rect":
+        x, y, w, h = values
+        if matrix == IDENTITY:
+            return (x, y, w, h), (x, y, w, h)
+        bounds = point_bounds(
+            tuple(
+                transformed(p, matrix)
+                for p in (
+                    (x, y),
+                    (x + w, y),
+                    (x + w, y + h),
+                    (x, y + h),
+                )
+            )
+        )
+        return (x, y, w, h), bounds
+    cx, cy, r = values
+    a, b, c, d, _, _ = matrix
+    x, y = transformed((cx, cy), matrix)
+    dx, dy = r * math.hypot(a, c), r * math.hypot(b, d)
+    return (cx - r, cy - r, 2 * r, 2 * r), (x - dx, y - dy, 2 * dx, 2 * dy)
+
+
+def read_node(
+    name: str,
+    values: tuple[float, ...],
+    attributes: dict[str, str],
+    matrix: Matrix,
+    artifact_id: UUID,
+) -> Node:
+    kind = ROLE_TO_KIND.get(attributes["data-role"])
+    if kind is None or CATALOG[kind].element != name or "id" not in attributes:
+        raise unsupported(
+            "Маркировка УГО не соответствует примитиву или отсутствует ID"
+        )
+    local_bounds, bounds = shape_bounds(name, values, matrix)
+    a, b, c, d, _, _ = matrix
+    sizes = local_bounds[2] * math.hypot(a, b), local_bounds[3] * math.hypot(c, d)
+    node_id = attributes["id"]
+    return Node(
+        id=node_id,
+        kind=kind,
+        ugo_id=CATALOG[kind].ugo_id,
+        tag_raw=None,
+        body_bounds=bounds if kind == "column" else None,
+        body_size=sizes if kind == "column" else None,
+        rendered_bounds=bounds,
+        fill=attributes.get("fill", "#000000").lower(),
+        ports=[
+            Port(id=item.id, point=transformed(item.point, matrix))
+            for item in ports_for(kind, local_bounds)
+        ],
+        evidence=[evidence(artifact_id, node_id, bounds)],
+    )
+
+
+def line_bounds(points: tuple[Point, Point]) -> Bounds:
+    (x1, y1), (x2, y2) = points
+    return min(x1, x2), min(y1, y2), abs(x1 - x2), abs(y1 - y2)
+
+
+def endpoint(node: Node | None, port_id: str, point: Point) -> Endpoint | None:
+    if node is not None and any(
+        item.id == port_id and math.dist(item.point, point) <= 1e-6
+        for item in node.ports
+    ):
+        return Endpoint(node_id=node.id, port_id=port_id)
+    return None
+
+
+def on_canvas(point: Point, viewport: Bounds) -> bool:
+    x, y, w, h = viewport
+    return x <= point[0] <= x + w and y <= point[1] <= y + h
+
+
+def visible(attributes: dict[str, str], default_fill: str = "black") -> bool:
+    return (
+        attributes.get("fill", default_fill) != "none"
+        or attributes.get("stroke", "none") != "none"
+    )
+
+
+def iter_primitives(root: ET.Element):
+    stack = [(child, IDENTITY, {}, 1) for child in reversed(root)]
+    identifiers = set()
+    count = 0
+    while stack:
+        element, parent_matrix, inherited, depth = stack.pop()
+        count += 1
+        if count > MAX_ELEMENTS or depth > MAX_DEPTH:
+            raise unsupported(
+                "Допустимо до 1000 элементов и 32 уровней вложенности SVG"
+            )
+        name, values = validate_element(element)
+        attrs = inherited | element.attrib
+        if (identifier := attrs.get("id")) is not None:
+            if identifier in identifiers:
+                raise unsupported("ID элементов SVG должны быть уникальными")
+            identifiers.add(identifier)
+        matrix = parent_matrix
+        if raw := attrs.get("transform"):
+            matrix = multiply(parent_matrix, parse_transform(raw))
+        elif "transform" in attrs:
+            raise unsupported("Преобразование SVG не должно быть пустым")
+        if name == "g":
+            style = {key: attrs[key] for key in INHERITED_STYLE if key in attrs}
+            stack.extend(
+                (child, matrix, style, depth + 1) for child in reversed(element)
+            )
+        else:
+            yield element, name, values, attrs, matrix
+
+
+def read_edge(
+    identifier: str,
+    attrs: dict[str, str],
+    points: tuple[Point, Point],
+    nodes: dict[str, Node],
+    artifact_id: UUID,
+) -> Edge:
+    source_node = nodes.get(attrs.get("data-from"))
+    target_node = nodes.get(attrs.get("data-to"))
+    if attrs["data-role"] == "process-flow":
+        return Edge(
+            id=identifier,
+            kind="process_flow",
+            source=endpoint(source_node, "out", points[0]),
+            to=endpoint(target_node, "in", points[1]),
+            direction=attrs.get("data-direction", "forward"),
+            points=points,
+            evidence=[evidence(artifact_id, identifier, line_bounds(points))],
+        )
+
+    if source_node and source_node.kind not in {"column", "vessel", "pump"}:
+        source_node = None
+    if target_node and target_node.kind not in {
+        "level_indicator",
+        "pressure_indicator",
+    }:
+        target_node = None
+    source_port = attachment_port(source_node.kind) if source_node else ""
+    target_port = attachment_port(target_node.kind) if target_node else ""
+    forward = (
+        endpoint(source_node, source_port, points[0]),
+        endpoint(target_node, target_port, points[1]),
+    )
+    reverse = (
+        endpoint(source_node, source_port, points[1]),
+        endpoint(target_node, target_port, points[0]),
+    )
+    if sum(map(bool, reverse)) > sum(map(bool, forward)):
+        forward = reverse
+        points = (points[1], points[0])
+    return Edge(
+        id=identifier,
+        source=forward[0],
+        to=forward[1],
+        points=points,
+        evidence=[evidence(artifact_id, identifier, line_bounds(points))],
+    )
+
+
+def observe_svg(data: bytes, artifact_id: UUID) -> Scene:
+    root, viewport = parse_root(data)
+    nodes: dict[str, Node] = {}
+    labels = {}
+    links = []
+    navigation_main = None
+    for element, name, values, attrs, matrix in iter_primitives(root):
+        identifier = attrs.get("id")
+        if name in {"rect", "circle"} and "data-role" in attrs and visible(attrs):
+            node = read_node(name, values, attrs, matrix, artifact_id)
+            if on_canvas(node.rendered_bounds[:2], viewport) and on_canvas(
+                (
+                    node.rendered_bounds[0] + node.rendered_bounds[2],
+                    node.rendered_bounds[1] + node.rendered_bounds[3],
+                ),
+                viewport,
+            ):
+                nodes[node.id] = node
+        elif name == "text" and visible(attrs):
+            tag = (element.text or "").strip()
+            anchor = transformed(values, matrix)
+            if not tag or not on_canvas(anchor, viewport):
+                continue
+            if attrs.get("data-role") == "navigation-main" and tag == "Основная часть":
+                navigation_main = evidence(
+                    artifact_id, identifier, (*anchor, 0, 0)
+                ).model_copy(update={"reason": "Измерена позиция якоря подписи зоны"})
+            if target := attrs.get("data-for"):
+                if target in labels or len(tag) > 200:
+                    raise unsupported("Ожидается одна короткая подпись на объект")
+                labels[target] = (tag, identifier, attrs.get("font-family"))
+        elif name == "line" and "data-role" in attrs:
+            if (
+                attrs["data-role"] not in {"attachment", "process-flow"}
+                or identifier is None
+            ):
+                raise unsupported("Ожидалась линия привязки или потока с ID")
+            if visible({"stroke": attrs.get("stroke", "none")}, default_fill="none"):
+                x1, y1, x2, y2 = values
+                points = transformed((x1, y1), matrix), transformed((x2, y2), matrix)
+                if points[0] != points[1]:
+                    links.append((identifier, attrs, points))
+
+    for node_id, (tag, label_id, font) in labels.items():
+        if node := nodes.get(node_id):
+            node.tag_raw = tag
+            node.label_font_family = font
+            node.evidence.append(
+                evidence(artifact_id, label_id, None).model_copy(
+                    update={"reason": "Рамка текста не измерялась"}
+                )
+            )
+
+    return Scene(
+        viewport=viewport,
+        scope=Scope(frame_complete=root.get("data-frame-complete") == "true"),
+        nodes=list(nodes.values()),
+        edges=[
+            read_edge(identifier, attrs, points, nodes, artifact_id)
+            for identifier, attrs, points in links
+        ],
+        navigation_main=navigation_main,
+    )

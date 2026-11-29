@@ -1,0 +1,193 @@
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, File, Form, Header, Query, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response
+
+from .contracts import AuditReport, ErrorResponse, Version
+from .errors import ApiError
+from .profile import CATALOG_VERSION, RULESET_VERSION
+from .workspace_commands import WorkspaceCommands, normalize_media
+from .workspace_contracts import (
+    AnswerInput,
+    AuditInput,
+    Chat,
+    ChatDetail,
+    ChatInput,
+    GenerationInput,
+    Job,
+    JobAccepted,
+    PatchCommand,
+    Profile,
+    Project,
+    ProjectDetail,
+    ProjectInput,
+    RuntimeSettings,
+    UploadResult,
+)
+from .workspace_editing import ManualInput, Patch, WorkspaceEditing
+from .workspace_worker import WorkspaceWorker
+
+FILE_LIMIT = 10 * 1024 * 1024
+REQUEST_LIMIT = FILE_LIMIT + 65536
+Key = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)]
+
+
+def workspace_router(
+    commands: WorkspaceCommands,
+    edits: WorkspaceEditing,
+    worker: WorkspaceWorker,
+    asset_headers: dict[str, str],
+) -> APIRouter:
+    router = APIRouter(
+        prefix="/api/v1",
+        responses={
+            400: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            "4XX": {"model": ErrorResponse, "description": "Ошибка запроса"},
+        },
+    )
+
+    @router.get("/projects")
+    def list_projects() -> list[Project]:
+        return commands.projects()
+
+    @router.post("/projects", status_code=201)
+    def create_project(body: ProjectInput, key: Key) -> Project:
+        return commands.create_project(body, key)
+
+    @router.get("/projects/{project_id}")
+    def get_project(project_id: UUID) -> ProjectDetail:
+        return commands.project(project_id)
+
+    @router.get("/projects/{project_id}/chats")
+    def list_chats(project_id: UUID) -> list[Chat]:
+        return commands.project(project_id).chats
+
+    @router.post("/projects/{project_id}/chats", status_code=201)
+    def create_chat(project_id: UUID, body: ChatInput, key: Key) -> Chat:
+        return commands.create_chat(project_id, body, key)
+
+    @router.get("/chats/{chat_id}")
+    def get_chat(chat_id: UUID) -> ChatDetail:
+        return commands.chat(chat_id)
+
+    @router.post(
+        "/chats/{chat_id}/uploads",
+        status_code=201,
+        responses={413: {"model": ErrorResponse}, 415: {"model": ErrorResponse}},
+    )
+    async def upload(
+        chat_id: UUID,
+        key: Key,
+        file: Annotated[UploadFile, File()],
+        synthetic: Annotated[bool, Form()],
+        text: Annotated[str | None, Form(max_length=4000)] = None,
+    ) -> UploadResult:
+        if not synthetic:
+            raise ApiError(
+                400,
+                "synthetic_required",
+                "Подтвердите синтетическое происхождение файла",
+            )
+        media = normalize_media(file.content_type)
+        content = await file.read(FILE_LIMIT + 1)
+        if len(content) > FILE_LIMIT:
+            raise ApiError(413, "file_too_large", "Максимальный размер файла - 10 МиБ")
+        return await run_in_threadpool(
+            commands.upload, chat_id, content, media, file.filename, text, key
+        )
+
+    @router.post("/chats/{chat_id}/generate", status_code=202)
+    def generate(chat_id: UUID, body: GenerationInput, key: Key) -> JobAccepted:
+        result = commands.start_generation(chat_id, body, key)
+        worker.wake.set()
+        return result
+
+    @router.post("/chats/{chat_id}/audits", status_code=202)
+    def audit(chat_id: UUID, body: AuditInput, key: Key) -> JobAccepted:
+        result = commands.start_audit(chat_id, body, key)
+        worker.wake.set()
+        return result
+
+    @router.get("/jobs/{job_id}")
+    def get_job(job_id: UUID) -> Job:
+        return commands.job(job_id)
+
+    @router.post("/jobs/{job_id}/answer", status_code=202)
+    def answer(job_id: UUID, body: AnswerInput, key: Key) -> JobAccepted:
+        result = commands.answer(job_id, body, key)
+        worker.wake.set()
+        return result
+
+    @router.post("/jobs/{job_id}/retry", status_code=202)
+    def retry(job_id: UUID, key: Key) -> JobAccepted:
+        result = commands.retry(job_id, key)
+        worker.wake.set()
+        return result
+
+    @router.get("/versions/{version_id}/reports")
+    def list_reports(version_id: UUID) -> list[AuditReport]:
+        return commands.reports(version_id)
+
+    @router.post("/documents/{document_id}/versions", status_code=201)
+    def create_version(document_id: UUID, body: ManualInput, key: Key) -> Version:
+        return edits.manual(document_id, body, key)
+
+    @router.get("/patches/{patch_id}")
+    def get_patch(patch_id: UUID) -> Patch:
+        return edits.patch(patch_id)
+
+    @router.get(
+        "/patches/{patch_id}/preview",
+        responses={
+            200: {
+                "content": {
+                    "image/svg+xml": {"schema": {"type": "string", "format": "binary"}}
+                }
+            }
+        },
+        response_class=Response,
+    )
+    def preview(
+        patch_id: UUID,
+        operation_ids: Annotated[list[UUID] | None, Query(max_length=20)] = None,
+    ):
+        return Response(
+            edits.preview(patch_id, operation_ids),
+            media_type="image/svg+xml",
+            headers=asset_headers,
+        )
+
+    @router.post("/patches/{patch_id}/apply", status_code=201)
+    def apply(patch_id: UUID, body: PatchCommand, key: Key) -> Version:
+        return edits.command(patch_id, body, key)
+
+    @router.post("/patches/{patch_id}/undo", status_code=201)
+    def undo(patch_id: UUID, body: PatchCommand, key: Key) -> Version:
+        return edits.command(patch_id, body, key, reverse=True)
+
+    @router.get("/profiles")
+    def profiles() -> list[Profile]:
+        return [
+            Profile(
+                id="demo-1",
+                name="Учебный",
+                catalog_version=CATALOG_VERSION,
+                ruleset_version=RULESET_VERSION,
+            )
+        ]
+
+    @router.get("/settings")
+    def settings() -> RuntimeSettings:
+        cfg = worker.settings
+        return RuntimeSettings(
+            model_provider=cfg.provider,
+            cloud_mode=cfg.provider == "yandex",
+            model_name=cfg.model_name,
+            model_available=cfg.available,
+        )
+
+    return router
