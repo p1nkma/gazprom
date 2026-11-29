@@ -131,6 +131,10 @@ def workspace_router(
         worker.wake.set()
         return result
 
+    @router.post("/jobs/{job_id}/cancel")
+    def cancel(job_id: UUID, key: Key) -> Job:
+        return commands.cancel(job_id, key)
+
     @router.post("/jobs/{job_id}/retry", status_code=202)
     def retry(job_id: UUID, key: Key) -> JobAccepted:
         result = commands.retry(job_id, key)
