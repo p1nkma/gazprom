@@ -1,8 +1,15 @@
-import fcntl
+import errno
 import logging
+import os
 import sqlite3
 from threading import Event, Thread
+from typing import BinaryIO
 from uuid import uuid4
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 from .contracts import AuditReport, ErrorResponse, Intent, SourceRef, Version
 from .errors import ApiError
@@ -24,6 +31,24 @@ from .workspace_store import (
 log = logging.getLogger(__name__)
 
 
+def try_worker_lock(lock: BinaryIO) -> bool:
+    if os.name == "nt":
+        lock.seek(0)
+        try:
+            # The lock file may be empty. The byte range can extend beyond EOF.
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            return False
+    else:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+    return True
+
+
 class WorkspaceWorker:
     def __init__(self, store: WorkspaceStore, settings, source: SourceRef):
         self.store = store
@@ -43,13 +68,11 @@ class WorkspaceWorker:
 
     def loop(self) -> None:
         lockfile = self.store.legacy.database.with_suffix(".worker.lock")
-        with lockfile.open("a") as lock:
+        with lockfile.open("a+b") as lock:
             while not self.stopping.is_set():
-                try:
-                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if try_worker_lock(lock):
                     break
-                except BlockingIOError:
-                    self.stopping.wait(0.5)
+                self.stopping.wait(0.5)
             else:
                 return
             self.recover()
