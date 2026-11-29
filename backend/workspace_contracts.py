@@ -15,7 +15,7 @@ Text = Annotated[
 ProfileId = Literal["demo-1"]
 JobKind = Literal["generate", "audit"]
 JobStatus = Literal[
-    "queued", "running", "needs_input", "completed", "partial", "failed"
+    "queued", "running", "needs_input", "completed", "partial", "failed", "canceled"
 ]
 
 
@@ -115,7 +115,7 @@ class Job(Contract):
     kind: JobKind
     status: JobStatus
     stage: Literal[
-        "queued", "interpreting", "auditing", "needs_input", "done", "failed"
+        "queued", "interpreting", "auditing", "needs_input", "done", "failed", "canceled"
     ]
     question: Question | None = None
     result_refs: list[Ref] = Field(default_factory=list)

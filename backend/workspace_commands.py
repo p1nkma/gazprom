@@ -367,6 +367,30 @@ class WorkspaceCommands:
                 resume,
             )
 
+    def cancel(self, id: UUID, key: str) -> Job:
+        with self.store.write() as (db, _):
+            job = require(db, "jobs", id, Job)
+
+            def cancel_pending():
+                if job.status == "canceled":
+                    return job
+                if job.status not in {"queued", "needs_input"}:
+                    raise ApiError(
+                        409, "cancel_conflict", "Отменить можно только ожидающее задание"
+                    )
+                chat = require(db, "chats", job.chat_id, Chat)
+                canceled = transition(
+                    db, job, status="canceled", stage="canceled", question=None
+                )
+                append_message(
+                    db, chat, "assistant", "Задание отменено", [Ref(kind="job", id=id)]
+                )
+                return canceled
+
+            return idempotent(
+                db, f"{job.project_id}:cancel:{id}", key, "", Job, cancel_pending
+            )
+
     def retry(self, id: UUID, key: str) -> JobAccepted:
         with self.store.write() as (db, _):
             source = require(db, "jobs", id, Job)

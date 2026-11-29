@@ -17,6 +17,7 @@
 | `GET /jobs/{job_id}` | `Job` с `status`, фактическим `stage`, `question`, `intent_ref`, `error` и `result_refs`. |
 | `POST /jobs/{job_id}/answer` | `{question_id,answer,synthetic?}` → 202 с тем же `job_id`. Отправляйте вопросы и ответы из карточки конкретного задания. |
 | `POST /jobs/{job_id}/retry` | Пустое тело, 202 с новым `job_id` и ссылкой `previous_job_id` на прежнюю попытку. Доступно из `failed` и `partial`. |
+| `POST /jobs/{job_id}/cancel` | Пустое тело, 200 с `Job` в конечном статусе `canceled`. Доступно для `queued` и `needs_input`. Повтор возвращает тот же результат. Для работающего или завершившегося задания сервер возвращает 409. |
 | `GET /profiles`, `GET /settings` | Учебный профиль, версии каталога и правил. Настройки показывают выбранный провайдер, наличие конфигурации и имя модели. |
 | `GET /intents/{id}?revision=…`, `GET /versions/{id}` | Открыть закреплённую редакцию Intent или версию схемы. |
 | `GET /versions/{id}/exports/{format}`, `GET /versions/{id}/reports` | Экспорт исходника `svg`, `png`, `jpeg` по типу версии или сцены `json`. Список отчётов относится к этой версии. |
