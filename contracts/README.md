@@ -15,6 +15,7 @@
 | `POST /chats/{chat_id}/generate` | `{text,profile_id?,synthetic?}` → 202 `{job_id,message_id}`. `profile_id` по умолчанию `demo-1`. |
 | `POST /chats/{chat_id}/audits` | `{version_id,profile_id?,intent_ref?,context?,synthetic?}` → 202. `intent_ref={id,revision}` фиксирует ожидаемое задание. Для облачного анализа изображения можно передать синтетическое пояснение. При его отсутствии берётся пояснение из сообщения загрузки. |
 | `GET /jobs/{job_id}` | `Job` с `status`, фактическим `stage`, `question`, `intent_ref`, `error` и `result_refs`. |
+| `GET /chats/{chat_id}/jobs` | Последние задания чата от новых к старым. Возвращает массив `Job`. Параметр `limit` от 1 до 100, по умолчанию 25. Параметр `status` оставляет только задания с указанным статусом. Для пустого чата ответ `[]`, для неизвестного чата — 404. |
 | `POST /jobs/{job_id}/answer` | `{question_id,answer,synthetic?}` → 202 с тем же `job_id`. Отправляйте вопросы и ответы из карточки конкретного задания. |
 | `POST /jobs/{job_id}/retry` | Пустое тело, 202 с новым `job_id` и ссылкой `previous_job_id` на прежнюю попытку. Доступно из `failed` и `partial`. |
 | `GET /profiles`, `GET /settings` | Учебный профиль, версии каталога и правил. Настройки показывают выбранный провайдер, наличие конфигурации и имя модели. |

@@ -18,6 +18,7 @@ from .workspace_contracts import (
     GenerationInput,
     Job,
     JobAccepted,
+    JobStatus,
     PatchCommand,
     Profile,
     Project,
@@ -111,6 +112,14 @@ def workspace_router(
         result = commands.start_audit(chat_id, body, key)
         worker.wake.set()
         return result
+
+    @router.get("/chats/{chat_id}/jobs")
+    def list_jobs(
+        chat_id: UUID,
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+        status: JobStatus | None = None,
+    ) -> list[Job]:
+        return commands.jobs(chat_id, limit, status)
 
     @router.get("/jobs/{job_id}")
     def get_job(job_id: UUID) -> Job:
