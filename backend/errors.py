@@ -7,3 +7,8 @@ class ApiError(Exception):
         self.code = code
         self.message = message
         self.details = details
+
+
+class ArtifactMissing(ApiError):
+    def __init__(self):
+        super().__init__(404, "artifact_missing", "Сохранённый файл недоступен")

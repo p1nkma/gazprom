@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 from .audit import build_report
 from .contracts import Artifact, AuditReport, Intent, RunResult, SourceRef, Version
-from .errors import ApiError
+from .errors import ApiError, ArtifactMissing
 from .profile import CATALOG_VERSION
 from .svg import export_svg, make_scene, observe_svg
 
@@ -182,9 +182,12 @@ class Store:
             identifier,
             lambda result: result.report,
         )
-        return AuditReport.model_validate_json(
-            (self.artifacts / str(report.version_id) / REPORT_NAME).read_bytes()
-        )
+        path = self.artifacts / str(report.version_id) / REPORT_NAME
+        try:
+            content = path.read_bytes()
+        except FileNotFoundError as error:
+            raise ArtifactMissing() from error
+        return AuditReport.model_validate_json(content)
 
     def svg_path(self, identifier: UUID) -> Path:
         version = self.version(identifier)

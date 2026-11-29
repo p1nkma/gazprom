@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel
 
 from .contracts import Artifact, AuditReport, Intent, MaterialType, Scene, Version
-from .errors import ApiError
+from .errors import ApiError, ArtifactMissing
 from .profile import CATALOG_VERSION
 from .store import SCENE_NAME, SVG_NAME, Store, digest
 from .workspace_contracts import (
@@ -271,7 +271,10 @@ class WorkspaceStore:
         return self.artifacts / str(version.id) / SCENE_NAME
 
     def source(self, version: Version) -> bytes:
-        data = self.source_path(version).read_bytes()
+        try:
+            data = self.source_path(version).read_bytes()
+        except FileNotFoundError as error:
+            raise ArtifactMissing() from error
         if digest(data) != version.source_artifact.sha256:
             raise ApiError(
                 409, "artifact_mismatch", "Байты файла отличаются от сохранённой версии"

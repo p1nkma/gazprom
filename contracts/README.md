@@ -19,7 +19,7 @@
 | `POST /jobs/{job_id}/retry` | Пустое тело, 202 с новым `job_id` и ссылкой `previous_job_id` на прежнюю попытку. Доступно из `failed` и `partial`. |
 | `GET /profiles`, `GET /settings` | Учебный профиль, версии каталога и правил. Настройки показывают выбранный провайдер, наличие конфигурации и имя модели. |
 | `GET /intents/{id}?revision=…`, `GET /versions/{id}` | Открыть закреплённую редакцию Intent или версию схемы. |
-| `GET /versions/{id}/exports/{format}`, `GET /versions/{id}/reports` | Экспорт исходника `svg`, `png`, `jpeg` по типу версии или сцены `json`. Список отчётов относится к этой версии. |
+| `GET /versions/{id}/exports/{format}`, `GET /versions/{id}/reports` | Экспорт исходника `svg`, `png`, `jpeg` по типу версии или сцены `json`. Если запись версии существует, а сохранённый файл отсутствует, экспорт отвечает 404 с кодом `artifact_missing`. Список отчётов относится к этой версии. |
 | `GET /reports/{id}`, `GET /reports/{id}/exports/{json,html}` | Отчёт по ID. JSON и HTML используют одну сохранённую запись. |
 | `POST /documents/{id}/versions` | Ручная версия из `{expected_version_id,operations[]}` → 201 `Version`, `origin: "manual"`. |
 | `GET /patches/{id}`, `GET /patches/{id}/preview` | Предложение и предпросмотр SVG. Опциональный повторяемый параметр `operation_ids` выбирает операции превью. |
