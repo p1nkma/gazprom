@@ -11,6 +11,7 @@ from .workspace_contracts import (
     ChatDetail,
     ChatInput,
     Document,
+    DocumentRename,
     GenerationInput,
     Job,
     JobAccepted,
@@ -98,6 +99,32 @@ class WorkspaceCommands:
     def __init__(self, store: WorkspaceStore, *, cloud_mode: bool):
         self.store = store
         self.cloud_mode = cloud_mode
+
+    def document(self, document_id: UUID) -> Document:
+        with self.store.connect() as db:
+            return require(db, "documents", document_id, Document)
+
+    def rename_document(
+        self, document_id: UUID, body: DocumentRename, key: str
+    ) -> Document:
+        with self.store.write() as (db, _):
+            document = require(db, "documents", document_id, Document)
+
+            def rename():
+                if body.name == document.name:
+                    return document
+                updated = document.model_copy(update={"name": body.name})
+                db.execute(
+                    "UPDATE documents SET data = ? WHERE id = ?",
+                    (encode(updated), str(document_id)),
+                )
+                touch_project(db, document.project_id, now())
+                return updated
+
+            return idempotent(
+                db, f"{document.project_id}:document:rename:{document_id}",
+                key, encode(body), Document, rename,
+            )
 
     def create_project(self, body: ProjectInput, key: str) -> Project:
         with self.store.write() as (db, _):
