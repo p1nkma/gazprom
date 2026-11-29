@@ -25,6 +25,14 @@ export CASE8_SLIDE_PATH='/path/to/case-08.jpeg'
 .venv/bin/python -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
+На Windows из PowerShell:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn backend.api:create_app --factory --host 127.0.0.1 --port 8000
+```
+
 `CASE8_SLIDE_PATH` указывает на оригинал стр. 12 в JPEG. Если оригинал лежит в другом месте, укажите его путь. При запуске без файла в отчёте сохраняются название слайда, страница и пункт, а `source_ref.href` будет `null`.
 
 Swagger доступен по адресу [127.0.0.1:8000/docs](http://127.0.0.1:8000/docs), машиночитаемая схема - по [127.0.0.1:8000/openapi.json](http://127.0.0.1:8000/openapi.json). По умолчанию данные пишутся в `.demo-data/`. Переменная `CASE8_DATA_DIR` переопределяет корень. Для демонстрации используйте loopback и синтетические данные.
