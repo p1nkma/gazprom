@@ -11,6 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from starlette.exceptions import HTTPException
+from starlette.middleware.cors import CORSMiddleware
 
 from .contracts import (
     AuditReport,
@@ -62,6 +63,14 @@ async def read_svg(request: Request) -> bytes:
 
 
 def create_app() -> FastAPI:
+    frontend_origins = [
+        origin.strip()
+        for origin in os.environ.get("CASE8_CORS_ORIGINS", "").split(",")
+        if origin.strip()
+    ]
+    if any(not origin.startswith(("http://", "https://")) for origin in frontend_origins):
+        raise ValueError("CASE8_CORS_ORIGINS: укажите конкретные HTTP(S)-адреса")
+
     store = Store(Path(os.environ.get("CASE8_DATA_DIR", ".demo-data")))
     workspace = WorkspaceStore(store)
     configured_slide = os.environ.get("CASE8_SLIDE_PATH")
@@ -121,6 +130,15 @@ def create_app() -> FastAPI:
         limit=REQUEST_LIMIT,
         authenticate=authenticate_early if password else None,
     )
+    if frontend_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=frontend_origins,
+            allow_methods=["GET", "POST"],
+            allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
+            allow_credentials=bool(password),
+            expose_headers=["Content-Disposition"],
+        )
     api = APIRouter(
         prefix="/api/v1",
         responses={
