@@ -241,17 +241,21 @@ def create_app() -> FastAPI:
         return workspace.report(report_id) or store.report(report_id)
 
     @api.get("/reports/{report_id}/exports/json", response_model=AuditReport)
-    def export_report_json(report_id: UUID):
+    def export_report_json(report_id: UUID, response: Response, download: bool = False):
+        if download:
+            response.headers["Content-Disposition"] = f'attachment; filename="audit-{report_id}.json"'
         return get_report(report_id)
 
     @api.get("/reports/{report_id}/exports/html", response_class=HTMLResponse)
-    def export_report_html(report_id: UUID):
+    def export_report_html(report_id: UUID, download: bool = False):
         from .report_html import render_report
 
         headers = {
             **ASSET_HEADERS,
             "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
         }
+        if download:
+            headers["Content-Disposition"] = f'attachment; filename="audit-{report_id}.html"'
         return HTMLResponse(render_report(get_report(report_id)), headers=headers)
 
     @api.get(
