@@ -22,7 +22,7 @@ from .contracts import (
     Scene,
     Version,
 )
-from .errors import ApiError
+from .errors import ApiError, ArtifactMissing
 from .http_limits import RequestLimit
 from .model import ModelSettings
 from .profile import SLIDE_HREF, slide_source
@@ -44,6 +44,14 @@ ASSET_HEADERS = {
 
 def error_content(code: str, message: str, details: list[dict] | None = None) -> dict:
     return ErrorResponse(code=code, message=message, details=details).model_dump()
+
+
+def export_file(
+    path: Path, media_type: str, headers: dict[str, str] | None = None
+) -> FileResponse:
+    if not path.is_file():
+        raise ArtifactMissing()
+    return FileResponse(path, media_type=media_type, headers=headers)
 
 
 async def read_svg(request: Request) -> bytes:
@@ -294,7 +302,7 @@ def create_app() -> FastAPI:
         source_path = (
             workspace.source_path(version) if version else store.svg_path(version_id)
         )
-        return FileResponse(
+        return export_file(
             source_path, media_type=SVG_MEDIA_TYPE, headers=ASSET_HEADERS
         )
 
@@ -304,7 +312,7 @@ def create_app() -> FastAPI:
         source_path = (
             workspace.scene_path(version) if version else store.scene_path(version_id)
         )
-        return FileResponse(source_path, media_type="application/json")
+        return export_file(source_path, media_type="application/json")
 
     @api.get(
         "/versions/{version_id}/exports/{image_format}",
@@ -323,7 +331,7 @@ def create_app() -> FastAPI:
         media = f"image/{image_format}"
         if version is None or version.source_artifact.media_type != media:
             raise ApiError(404, "export_not_found", "Этот формат недоступен для версии")
-        return FileResponse(
+        return export_file(
             workspace.source_path(version), media_type=media, headers=ASSET_HEADERS
         )
 
