@@ -131,6 +131,7 @@ class Node(BaseModel):
     body_size: Point | None = None
     fill: str | None = None
     label_font_family: str | None = None
+    label_position: Point | None = None
     rendered_bounds: Bounds
     ports: list[Port]
     evidence: list[Evidence]
