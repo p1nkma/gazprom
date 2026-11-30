@@ -7,7 +7,7 @@ from fastapi.responses import Response
 
 from .contracts import AuditReport, ErrorResponse, Version
 from .errors import ApiError
-from .profile import CATALOG_VERSION, RULESET_VERSION
+from .profile import CATALOG, CATALOG_VERSION, DEMO_SOURCE, RULESET_VERSION, ports_for
 from .workspace_commands import WorkspaceCommands, normalize_media
 from .workspace_contracts import (
     AnswerInput,
@@ -15,6 +15,7 @@ from .workspace_contracts import (
     Chat,
     ChatDetail,
     ChatInput,
+    CatalogEntry,
     Document,
     DocumentRename,
     GenerationInput,
@@ -27,6 +28,7 @@ from .workspace_contracts import (
     ProjectDetail,
     ProjectInput,
     RuntimeSettings,
+    SymbolCatalog,
     UploadResult,
 )
 from .workspace_editing import ManualInput, Patch, WorkspaceEditing
@@ -210,6 +212,21 @@ def workspace_router(
                 ruleset_version=RULESET_VERSION,
             )
         ]
+
+    @router.get("/profiles/demo-1/catalog")
+    def catalog() -> SymbolCatalog:
+        return SymbolCatalog(
+            profile_id="demo-1",
+            catalog_version=CATALOG_VERSION,
+            entries=[
+                CatalogEntry(
+                    ugo_id=template.ugo_id, kind=kind, element=template.element,
+                    role=template.role, bounds=template.bounds, fill=template.fill,
+                    ports=ports_for(kind, template.bounds), source=DEMO_SOURCE,
+                )
+                for kind, template in CATALOG.items()
+            ],
+        )
 
     @router.get("/settings")
     def settings() -> RuntimeSettings:

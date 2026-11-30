@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import Field, StringConstraints
 
-from .contracts import Contract, ErrorResponse, Version
+from .contracts import Bounds, Contract, ErrorResponse, Kind, Port, SourceRef, Version
 
 Name = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
@@ -160,6 +160,23 @@ class RuntimeSettings(Contract):
     model_name: str | None
     model_available: bool
     synthetic_only: Literal[True] = True
+
+
+class CatalogEntry(Contract):
+    ugo_id: str
+    kind: Kind
+    element: Literal["rect", "circle"]
+    role: str
+    bounds: Bounds
+    fill: str
+    ports: list[Port]
+    source: SourceRef
+
+
+class SymbolCatalog(Contract):
+    profile_id: ProfileId
+    catalog_version: str
+    entries: list[CatalogEntry]
 
 
 class PatchCommand(Contract):
