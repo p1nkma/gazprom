@@ -1,0 +1,471 @@
+{
+  "profile": "demo-1",
+  "splits": {
+    "development": {
+      "samples": 16,
+      "expected": 9,
+      "found": 9,
+      "missed": 0,
+      "false_positives": 0,
+      "failed": 0
+    },
+    "holdout": {
+      "samples": 8,
+      "expected": 5,
+      "found": 5,
+      "missed": 0,
+      "false_positives": 0,
+      "failed": 0
+    }
+  },
+  "cases": [
+    {
+      "file": "row-1-none.svg",
+      "family": "row",
+      "split": "development",
+      "fault": "none",
+      "expected": [],
+      "actual": [],
+      "verdict": "pass",
+      "ok": true,
+      "elapsed_ms": 4.77
+    },
+    {
+      "file": "row-1-ratio.svg",
+      "family": "row",
+      "split": "development",
+      "fault": "ratio",
+      "expected": [
+        {
+          "rule_id": "demo.column.min_ratio",
+          "target_ids": [
+            "column"
+          ]
+        }
+      ],
+      "actual": [
+        {
+          "rule_id": "demo.column.min_ratio",
+          "target_ids": [
+            "column"
+          ]
+        }
+      ],
+      "verdict": "violations",
+      "ok": true,
+      "elapsed_ms": 3.82
+    },
+    {
+      "file": "row-2-none.svg",
+      "family": "row",
+      "split": "development",
+      "fault": "none",
+      "expected": [],
+      "actual": [],
+      "verdict": "pass",
+      "ok": true,
+      "elapsed_ms": 2.68
+    },
+    {
+      "file": "row-2-fill.svg",
+      "family": "row",
+      "split": "development",
+      "fault": "fill",
+      "expected": [
+        {
+          "rule_id": "demo.style.fill",
+          "target_ids": [
+            "column"
+          ]
+        }
+      ],
+      "actual": [
+        {
+          "rule_id": "demo.style.fill",
+          "target_ids": [
+            "column"
+          ]
+        }
+      ],
+      "verdict": "violations",
+      "ok": true,
+      "elapsed_ms": 2.66
+    },
+    {
+      "file": "staggered-1-none.svg",
+      "family": "staggered",
+      "split": "development",
+      "fault": "none",
+      "expected": [],
+      "actual": [],
+      "verdict": "pass",
+      "ok": true,
+      "elapsed_ms": 1.65
+    },
+    {
+      "file": "staggered-1-font.svg",
+      "family": "staggered",
+      "split": "development",
+      "fault": "font",
+      "expected": [
+        {
+          "rule_id": "demo.style.label_font",
+          "target_ids": [
+            "column"
+          ]
+        }
+      ],
+      "actual": [
+        {
+          "rule_id": "demo.style.label_font",
+          "target_ids": [
+            "column"
+          ]
+        }
+      ],
+      "verdict": "violations",
+      "ok": true,
+      "elapsed_ms": 1.43
+    },
+    {
+      "file": "staggered-2-none.svg",
+      "family": "staggered",
+      "split": "development",
+      "fault": "none",
+      "expected": [],
+      "actual": [],
+      "verdict": "pass",
+      "ok": true,
+      "elapsed_ms": 1.49
+    },
+    {
+      "file": "staggered-2-navigation.svg",
+      "family": "staggered",
+      "split": "development",
+      "fault": "navigation",
+      "expected": [
+        {
+          "rule_id": "demo.frame.navigation_main",
+          "target_ids": []
+        }
+      ],
+      "actual": [
+        {
+          "rule_id": "demo.frame.navigation_main",
+          "target_ids": []
+        }
+      ],
+      "verdict": "violations",
+      "ok": true,
+      "elapsed_ms": 3.02
+    },
+    {
+      "file": "right-1-none.svg",
+      "family": "right",
+      "split": "development",
+      "fault": "none",
+      "expected": [],
+      "actual": [],
+      "verdict": "pass",
+      "ok": true,
+      "elapsed_ms": 3.15
+    },
+    {
+      "file": "right-1-duplicate-tag.svg",
+      "family": "right",
+      "split": "development",
+      "fault": "duplicate-tag",
+      "expected": [
+        {
+          "rule_id": "demo.tag.unique",
+          "target_ids": [
+            "column"
+          ]
+        },
+        {
+          "rule_id": "demo.tag.unique",
+          "target_ids": [
+            "vessel"
+          ]
+        }
+      ],
+      "actual": [
+        {
+          "rule_id": "demo.tag.unique",
+          "target_ids": [
+            "column"
+          ]
+        },
+        {
+          "rule_id": "demo.tag.unique",
+          "target_ids": [
+            "vessel"
+          ]
+        }
+      ],
+      "verdict": "violations",
+      "ok": true,
+      "elapsed_ms": 2.5
+    },
+    {
+      "file": "right-2-none.svg",
+      "family": "right",
+      "split": "development",
+      "fault": "none",
+      "expected": [],
+      "actual": [],
+      "verdict": "pass",
+      "ok": true,
+      "elapsed_ms": 2.47
+    },
+    {
+      "file": "right-2-ratio.svg",
+      "family": "right",
+      "split": "development",
+      "fault": "ratio",
+      "expected": [
+        {
+          "rule_id": "demo.column.min_ratio",
+          "target_ids": [
+            "column"
+          ]
+        }
+      ],
+      "actual": [
+        {
+          "rule_id": "demo.column.min_ratio",
+          "target_ids": [
+            "column"
+          ]
+        }
+      ],
+      "verdict": "violations",
+      "ok": true,
+      "elapsed_ms": 1.72
+    },
+    {
+      "file": "lower-1-none.svg",
+      "family": "lower",
+      "split": "development",
+      "fault": "none",
+      "expected": [],
+      "actual": [],
+      "verdict": "pass",
+      "ok": true,
+      "elapsed_ms": 1.42
+    },
+    {
+      "file": "lower-1-fill.svg",
+      "family": "lower",
+      "split": "development",
+      "fault": "fill",
+      "expected": [
+        {
+          "rule_id": "demo.style.fill",
+          "target_ids": [
+            "column"
+          ]
+        }
+      ],
+      "actual": [
+        {
+          "rule_id": "demo.style.fill",
+          "target_ids": [
+            "column"
+          ]
+        }
+      ],
+      "verdict": "violations",
+      "ok": true,
+      "elapsed_ms": 1.36
+    },
+    {
+      "file": "lower-2-none.svg",
+      "family": "lower",
+      "split": "development",
+      "fault": "none",
+      "expected": [],
+      "actual": [],
+      "verdict": "pass",
+      "ok": true,
+      "elapsed_ms": 1.32
+    },
+    {
+      "file": "lower-2-font.svg",
+      "family": "lower",
+      "split": "development",
+      "fault": "font",
+      "expected": [
+        {
+          "rule_id": "demo.style.label_font",
+          "target_ids": [
+            "column"
+          ]
+        }
+      ],
+      "actual": [
+        {
+          "rule_id": "demo.style.label_font",
+          "target_ids": [
+            "column"
+          ]
+        }
+      ],
+      "verdict": "violations",
+      "ok": true,
+      "elapsed_ms": 1.48
+    },
+    {
+      "file": "opposed-1-none.svg",
+      "family": "opposed",
+      "split": "holdout",
+      "fault": "none",
+      "expected": [],
+      "actual": [],
+      "verdict": "pass",
+      "ok": true,
+      "elapsed_ms": 1.35
+    },
+    {
+      "file": "opposed-1-navigation.svg",
+      "family": "opposed",
+      "split": "holdout",
+      "fault": "navigation",
+      "expected": [
+        {
+          "rule_id": "demo.frame.navigation_main",
+          "target_ids": []
+        }
+      ],
+      "actual": [
+        {
+          "rule_id": "demo.frame.navigation_main",
+          "target_ids": []
+        }
+      ],
+      "verdict": "violations",
+      "ok": true,
+      "elapsed_ms": 1.45
+    },
+    {
+      "file": "opposed-2-none.svg",
+      "family": "opposed",
+      "split": "holdout",
+      "fault": "none",
+      "expected": [],
+      "actual": [],
+      "verdict": "pass",
+      "ok": true,
+      "elapsed_ms": 1.46
+    },
+    {
+      "file": "opposed-2-duplicate-tag.svg",
+      "family": "opposed",
+      "split": "holdout",
+      "fault": "duplicate-tag",
+      "expected": [
+        {
+          "rule_id": "demo.tag.unique",
+          "target_ids": [
+            "column"
+          ]
+        },
+        {
+          "rule_id": "demo.tag.unique",
+          "target_ids": [
+            "vessel"
+          ]
+        }
+      ],
+      "actual": [
+        {
+          "rule_id": "demo.tag.unique",
+          "target_ids": [
+            "column"
+          ]
+        },
+        {
+          "rule_id": "demo.tag.unique",
+          "target_ids": [
+            "vessel"
+          ]
+        }
+      ],
+      "verdict": "violations",
+      "ok": true,
+      "elapsed_ms": 1.48
+    },
+    {
+      "file": "wide-1-none.svg",
+      "family": "wide",
+      "split": "holdout",
+      "fault": "none",
+      "expected": [],
+      "actual": [],
+      "verdict": "pass",
+      "ok": true,
+      "elapsed_ms": 1.42
+    },
+    {
+      "file": "wide-1-ratio.svg",
+      "family": "wide",
+      "split": "holdout",
+      "fault": "ratio",
+      "expected": [
+        {
+          "rule_id": "demo.column.min_ratio",
+          "target_ids": [
+            "column"
+          ]
+        }
+      ],
+      "actual": [
+        {
+          "rule_id": "demo.column.min_ratio",
+          "target_ids": [
+            "column"
+          ]
+        }
+      ],
+      "verdict": "violations",
+      "ok": true,
+      "elapsed_ms": 1.43
+    },
+    {
+      "file": "wide-2-none.svg",
+      "family": "wide",
+      "split": "holdout",
+      "fault": "none",
+      "expected": [],
+      "actual": [],
+      "verdict": "pass",
+      "ok": true,
+      "elapsed_ms": 1.44
+    },
+    {
+      "file": "wide-2-fill.svg",
+      "family": "wide",
+      "split": "holdout",
+      "fault": "fill",
+      "expected": [
+        {
+          "rule_id": "demo.style.fill",
+          "target_ids": [
+            "column"
+          ]
+        }
+      ],
+      "actual": [
+        {
+          "rule_id": "demo.style.fill",
+          "target_ids": [
+            "column"
+          ]
+        }
+      ],
+      "verdict": "violations",
+      "ok": true,
+      "elapsed_ms": 1.63
+    }
+  ]
+}

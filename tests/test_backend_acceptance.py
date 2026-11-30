@@ -15,7 +15,6 @@ from backend.model import RasterObservation
 from backend.store import Store
 from tools.audit_acceptance import evaluate, samples
 
-
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
 

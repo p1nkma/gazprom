@@ -51,6 +51,9 @@ CREATE TABLE IF NOT EXISTS versions(
 CREATE TABLE IF NOT EXISTS reports(
     id TEXT PRIMARY KEY, version_id TEXT NOT NULL REFERENCES versions(id), data TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS real_png_uploads(
+    version_id TEXT PRIMARY KEY REFERENCES versions(id)
+);
 CREATE TABLE IF NOT EXISTS upload_notes(
     version_id TEXT PRIMARY KEY REFERENCES versions(id), text TEXT NOT NULL
 );
@@ -206,6 +209,13 @@ def get_intent(db: DB, ref: IntentRef, project_id: UUID | None = None) -> Intent
             404, "intent_revision_not_found", "Редакция задания недоступна в проекте"
         )
     return Intent.model_validate_json(row[1])
+
+
+def is_real_png(db: DB, version_id: UUID) -> bool:
+    row = db.execute(
+        "SELECT 1 FROM real_png_uploads WHERE version_id = ?", (str(version_id),)
+    ).fetchone()
+    return row is not None
 
 
 def save_report(db: DB, report: AuditReport) -> None:

@@ -1,6 +1,6 @@
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event
 from unittest import TestCase
@@ -9,7 +9,6 @@ from unittest.mock import patch
 from backend.errors import ApiError
 from backend.profile import slide_source
 from backend.store import Store, digest
-
 
 SVG = (Path(__file__).resolve().parents[1] / "fixtures/demo-1/column-100x40.svg").read_bytes()
 

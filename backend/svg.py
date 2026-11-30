@@ -539,6 +539,22 @@ def read_edge(
     )
 
 
+def covers_viewport(
+    values: tuple[float, ...], matrix: Matrix, viewport: Bounds
+) -> bool:
+    _, b, c, _, _, _ = matrix
+    if b or c:
+        return False
+    _, (left, top, width, height) = shape_bounds("rect", values, matrix)
+    x, y, viewport_width, viewport_height = viewport
+    return (
+        left <= x
+        and top <= y
+        and left + width >= x + viewport_width
+        and top + height >= y + viewport_height
+    )
+
+
 def observe_svg(data: bytes, artifact_id: UUID) -> Scene:
     root, viewport = parse_root(data)
     nodes: dict[str, Node] = {}
@@ -547,6 +563,15 @@ def observe_svg(data: bytes, artifact_id: UUID) -> Scene:
     navigation_main = None
     for element, name, values, attrs, matrix in iter_primitives(root):
         identifier = attrs.get("id")
+        if (
+            name == "rect"
+            and attrs.get("fill", "black") != "none"
+            and covers_viewport(values, matrix, viewport)
+        ):
+            nodes.clear()
+            labels.clear()
+            links.clear()
+            navigation_main = None
         if name in {"rect", "circle"} and "data-role" in attrs and visible(attrs):
             node = read_node(name, values, attrs, matrix, artifact_id)
             if on_canvas(node.rendered_bounds[:2], viewport) and on_canvas(

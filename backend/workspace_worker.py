@@ -13,13 +13,18 @@ else:
 
 from .contracts import AuditReport, ErrorResponse, Intent, SourceRef, Version
 from .errors import ApiError
-from .workspace_commands import ensure_project_version, observe
+from .workspace_commands import (
+    ensure_project_version,
+    observe,
+    require_upload_attestation,
+)
 from .workspace_contracts import Chat, Job, JobInput, Question, Ref
 from .workspace_store import (
     WorkspaceStore,
     append_message,
     encode,
     get_intent,
+    is_real_png,
     list_records,
     now,
     require,
@@ -295,14 +300,18 @@ class WorkspaceWorker:
             version = ensure_project_version(
                 db, payload.audit.version_id, job.project_id
             )
+            synthetic = not is_real_png(db, version.id)
+            media = version.source_artifact.media_type
+            require_upload_attestation(
+                synthetic, media, allow_real_png=self.settings.real_png_allowed
+            )
             intent = (
                 get_intent(db, payload.audit.intent_ref, job.project_id)
                 if payload.audit.intent_ref
                 else None
             )
         source = self.store.source(version)
-        media = version.source_artifact.media_type
-        scene = observe(source, media, version.source_artifact.id)
+        scene = observe(source, media, version.source_artifact.id, synthetic=synthetic)
         observed_version = version.model_copy(
             update={"report_id": uuid4(), "created_at": now()}
         )
@@ -314,13 +323,14 @@ class WorkspaceWorker:
         else:
             from .raster import build_raster_report
 
-            scene, unchecked = self.enrich_raster(
-                source,
-                media,
-                scene,
-                version,
-                payload.audit_context if payload.audit_context_synthetic else None,
-            )
+            if synthetic:
+                scene, unchecked = self.enrich_raster(
+                    source,
+                    media,
+                    scene,
+                    version,
+                    payload.audit_context if payload.audit_context_synthetic else None,
+                )
             report = build_raster_report(
                 observed_version,
                 scene,
@@ -328,6 +338,7 @@ class WorkspaceWorker:
                 self.source,
                 mode="manual",
                 model_issue=unchecked,
+                synthetic=synthetic,
             )
 
         with self.store.write() as (db, _):

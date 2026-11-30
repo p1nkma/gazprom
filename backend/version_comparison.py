@@ -3,7 +3,16 @@ from uuid import UUID
 
 from pydantic import BaseModel, JsonValue
 
-from .contracts import AuditReport, Contract, Edge, Evidence, Finding, Node, Scene, Version
+from .contracts import (
+    AuditReport,
+    Contract,
+    Edge,
+    Evidence,
+    Finding,
+    Node,
+    Scene,
+    Version,
+)
 from .errors import ApiError
 from .svg import observe_svg
 from .workspace_store import WorkspaceStore, require

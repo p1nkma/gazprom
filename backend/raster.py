@@ -124,7 +124,7 @@ def detect_columns(
             region = band.crop((0, y0, band.width, y1))
             left, top, right, bottom = region.getbbox()
             width, height = right - left, bottom - top
-            if width < 16 or height < 16:
+            if width < 16 or height <= width:
                 continue
             region = region.crop((left, top, right, bottom))
             edges = (
@@ -151,7 +151,7 @@ def detect_columns(
                         raster_evidence(
                             artifact_id,
                             bounds,
-                            "Рамка прямоугольной области заливки учебного шаблона колонны",
+                            "Рамка вертикальной области заливки учебного шаблона колонны",
                         )
                     ],
                 )
@@ -223,13 +223,20 @@ def read_text(image: Image.Image, artifact_id: UUID) -> list[TextObservation]:
     return results
 
 
-def load_raster(data: bytes, media_type: str, artifact_id: UUID) -> Scene:
+def load_raster(
+    data: bytes,
+    media_type: str,
+    artifact_id: UUID,
+    *,
+    synthetic: bool = True,
+    recognize_text: bool = True,
+) -> Scene:
     image = decode_image(data, media_type)
     return Scene(
         viewport=(0, 0, image.width, image.height),
-        nodes=detect_columns(image, artifact_id, media_type),
+        nodes=detect_columns(image, artifact_id, media_type) if synthetic else [],
         edges=[],
-        text_observations=read_text(image, artifact_id),
+        text_observations=read_text(image, artifact_id) if recognize_text else [],
     )
 
 
@@ -373,6 +380,7 @@ def build_raster_report(
     *,
     mode: AuditMode | None = None,
     model_issue: str | None = None,
+    synthetic: bool = True,
 ) -> AuditReport:
     artifact = version.source_artifact
     unknown = raster_evidence(
@@ -383,7 +391,7 @@ def build_raster_report(
     findings = [
         check_ratio(node, artifact.media_type, ratio_source)
         for node in scene.nodes
-        if node.body_bounds
+        if synthetic and node.body_bounds
     ]
     if not findings:
         findings.append(
@@ -394,7 +402,11 @@ def build_raster_report(
                 [unknown],
                 {"ratio": None},
                 {"min_ratio": MIN_COLUMN_RATIO},
-                "На растровом кадре не удалось локализовать целый прямоугольный корпус учебного шаблона.",
+                (
+                    "На растровом кадре не удалось локализовать целый прямоугольный корпус учебного шаблона."
+                    if synthetic
+                    else "Для исходного PNG границы корпуса не подтверждены. Пропорция не измерена."
+                ),
                 ratio_source,
             )
         )

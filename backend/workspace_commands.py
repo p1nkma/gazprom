@@ -32,6 +32,7 @@ from .workspace_store import (
     fetch,
     get_intent,
     idempotent,
+    is_real_png,
     list_records,
     load_job_inputs,
     now,
@@ -86,20 +87,53 @@ def normalize_media(media: str | None) -> MaterialType:
     return media
 
 
-def observe(source: bytes, media: MaterialType, artifact_id: UUID):
+def require_upload_attestation(
+    synthetic: bool, media: str | None, *, allow_real_png: bool
+) -> None:
+    if not synthetic and not (allow_real_png and media == "image/png"):
+        raise ApiError(
+            400,
+            "synthetic_required",
+            "Текущий режим принимает только синтетические файлы этого формата",
+        )
+
+
+def observe(
+    source: bytes,
+    media: MaterialType,
+    artifact_id: UUID,
+    *,
+    synthetic: bool = True,
+    recognize_text: bool = True,
+):
     if media == "image/svg+xml":
         from .svg import observe_svg
 
         return observe_svg(source, artifact_id)
     from .raster import load_raster
 
-    return load_raster(source, media, artifact_id)
+    return load_raster(
+        source, media, artifact_id, synthetic=synthetic, recognize_text=recognize_text
+    )
 
 
 class WorkspaceCommands:
-    def __init__(self, store: WorkspaceStore, *, cloud_mode: bool):
+    def __init__(
+        self, store: WorkspaceStore, *, cloud_mode: bool, allow_real_png: bool = False
+    ):
         self.store = store
         self.cloud_mode = cloud_mode
+        self.allow_real_png = allow_real_png and not cloud_mode
+
+    def audit_source_is_synthetic(self, db: DB, id: UUID, project_id: UUID) -> bool:
+        version = ensure_project_version(db, id, project_id)
+        synthetic = not is_real_png(db, version.id)
+        require_upload_attestation(
+            synthetic,
+            version.source_artifact.media_type,
+            allow_real_png=self.allow_real_png,
+        )
+        return synthetic
 
     def document(self, document_id: UUID) -> Document:
         with self.store.connect() as db:
@@ -230,12 +264,18 @@ class WorkspaceCommands:
         filename: str | None,
         text: str | None,
         key: str,
+        *,
+        synthetic: bool = True,
     ) -> UploadResult:
+        require_upload_attestation(synthetic, media, allow_real_png=self.allow_real_png)
         name = (
             PurePosixPath((filename or "Мнемосхема").replace(chr(92), "/")).name[:120]
             or "Мнемосхема"
         )
-        input_hash = digest(repr((media, name, text, digest(source))).encode())
+        fingerprint = (media, name, text, digest(source))
+        input_hash = digest(
+            repr(fingerprint if synthetic else (*fingerprint, False)).encode()
+        )
         with self.store.connect() as db:
             chat = require(db, "chats", chat_id, Chat)
             scope = f"{chat.project_id}:uploads:{chat.id}"
@@ -243,7 +283,9 @@ class WorkspaceCommands:
                 return cached
         artifact_id = uuid4()
         with self.store.stage(source, media) as (staging, saved):
-            scene = observe(saved, media, artifact_id)
+            scene = observe(
+                saved, media, artifact_id, synthetic=synthetic, recognize_text=synthetic
+            )
             version, scene_json = self.store.version_record(
                 id=uuid4(),
                 document_id=uuid4(),
@@ -267,6 +309,11 @@ class WorkspaceCommands:
                         project_id=chat.project_id,
                         name=name,
                     )
+                    if not synthetic:
+                        db.execute(
+                            "INSERT INTO real_png_uploads VALUES (?)",
+                            (str(version.id),),
+                        )
                     if text:
                         db.execute(
                             "INSERT INTO upload_notes VALUES (?, ?)",
@@ -331,9 +378,11 @@ class WorkspaceCommands:
             )
         with self.store.write() as (db, _):
             chat = require(db, "chats", chat_id, Chat)
+            synthetic_source = self.audit_source_is_synthetic(
+                db, body.version_id, chat.project_id
+            )
 
             def start():
-                ensure_project_version(db, body.version_id, chat.project_id)
                 if body.intent_ref:
                     get_intent(db, body.intent_ref, chat.project_id)
                 note_row = db.execute(
@@ -341,7 +390,11 @@ class WorkspaceCommands:
                     (str(body.version_id),),
                 ).fetchone()
                 context = body.context or (note_row[0] if note_row else None)
-                attestation = body.synthetic if body.context else note_row is not None
+                attestation = (
+                    body.synthetic
+                    if body.context
+                    else note_row is not None and synthetic_source
+                )
                 job = new_job(chat, "audit").model_copy(
                     update={"intent_ref": body.intent_ref}
                 )
@@ -460,6 +513,11 @@ class WorkspaceCommands:
     def retry(self, id: UUID, key: str) -> JobAccepted:
         with self.store.write() as (db, _):
             source = require(db, "jobs", id, Job)
+            inputs = load_job_inputs(db, source)
+            if inputs.audit:
+                self.audit_source_is_synthetic(
+                    db, inputs.audit.version_id, source.project_id
+                )
 
             def start():
                 if source.status not in {"failed", "partial"}:
@@ -481,7 +539,7 @@ class WorkspaceCommands:
                     db,
                     chat,
                     job,
-                    load_job_inputs(db, source),
+                    inputs,
                     "Повторить задание",
                     [Ref(kind="job", id=source.id)],
                 )

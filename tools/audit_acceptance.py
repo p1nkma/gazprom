@@ -13,7 +13,6 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 from backend.profile import slide_source
 from backend.store import Store, digest
 
-
 FindingKey = tuple[str, tuple[str, ...]]
 EXPECTED: dict[str, frozenset[FindingKey]] = {
     "none": frozenset(),
@@ -102,7 +101,14 @@ def labels(items: Iterable[FindingKey]) -> list[dict]:
 def evaluate() -> dict:
     recorded = []
     counts = {
-        split: dict(samples=0, expected=0, found=0, missed=0, false_positives=0, failed=0)
+        split: {
+            "samples": 0,
+            "expected": 0,
+            "found": 0,
+            "missed": 0,
+            "false_positives": 0,
+            "failed": 0,
+        }
         for split in ("development", "holdout")
     }
     with TemporaryDirectory() as directory:

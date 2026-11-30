@@ -14,7 +14,6 @@ from backend.errors import ApiError
 from backend.svg import observe_svg
 from backend.version_comparison import compare_audits, scene_changes
 
-
 SVG = b'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 280">
   <rect id="column" data-role="column-body" x="100" y="40" width="40" height="100" fill="#dedee2"/>
   <text id="label" data-for="column" x="120" y="190" font-family="sans-serif">K-101</text>

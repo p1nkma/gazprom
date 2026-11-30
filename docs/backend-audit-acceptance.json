@@ -1,0 +1,501 @@
+{
+  "created_utc": "2026-11-30T18:04:39.228952+00:00",
+  "method": {
+    "transport": "Loopback HTTP, local-only provider",
+    "source_handling": "PNG source and full OCR retained in private test storage",
+    "archive_scope": "All PNG files in the received archive, anonymous ordinal per file",
+    "structural_comparison": "For matched source SHA-256, compared exact finding payloads and report coverage after removing artifact UUIDs",
+    "timing_caveat": "Baseline uses one server and three clients, corpus run uses four independent servers and two clients per server. Do not use these percentiles as a like-for-like speedup."
+  },
+  "archive_before_optimization": {
+    "summary": {
+      "processed": 78,
+      "successful": 78,
+      "failed": 0,
+      "section_counts": {
+        "TD": 13,
+        "DG DS": 12,
+        "EE": 12,
+        "GS": 5,
+        "HS": 1,
+        "SS": 12,
+        "ENG": 12,
+        "RUS": 11
+      },
+      "report_verdicts": {
+        "incomplete": 78
+      },
+      "ocr_nonempty": 78,
+      "ocr_at_threshold": 78,
+      "ocr_words_total": 11544,
+      "ocr_words_at_threshold": 3912,
+      "norm_violations": 0,
+      "upload_seconds": {
+        "p50": 1.263,
+        "p95": 2.03,
+        "max": 3.526
+      },
+      "job_seconds": {
+        "p50": 2.386,
+        "p95": 4.532,
+        "max": 5.389
+      },
+      "end_to_end_seconds": {
+        "p50": 3.677,
+        "p95": 6.362,
+        "max": 8.579
+      }
+    },
+    "elapsed_seconds": 100.283,
+    "scope": "78 deliberately stopped after representative sample"
+  },
+  "archive_optimized": {
+    "summary": {
+      "processed": 360,
+      "successful": 360,
+      "failed": 0,
+      "section_counts": {
+        "TD": 67,
+        "DG DS": 26,
+        "EE": 171,
+        "GS": 5,
+        "HS": 1,
+        "SS": 58,
+        "ENG": 16,
+        "RUS": 16
+      },
+      "report_verdicts": {
+        "incomplete": 360
+      },
+      "ocr_nonempty": 360,
+      "ocr_at_threshold": 359,
+      "ocr_words_total": 39283,
+      "ocr_words_at_threshold": 16035,
+      "norm_violations": 0,
+      "upload_seconds": {
+        "p50": 0.041,
+        "p95": 0.101,
+        "max": 0.187
+      },
+      "job_seconds": {
+        "p50": 1.907,
+        "p95": 4.433,
+        "max": 8.0
+      },
+      "end_to_end_seconds": {
+        "p50": 2.007,
+        "p95": 4.536,
+        "max": 8.098
+      }
+    },
+    "max_shard_elapsed_seconds": 97.741,
+    "real_png_header": [
+      {
+        "text": "КОЛОННА",
+        "bbox": [
+          901.0,
+          36.0,
+          105.0,
+          15.0
+        ],
+        "confidence": 0.9298214721679687
+      },
+      {
+        "text": "К-1",
+        "bbox": [
+          1015.0,
+          36.0,
+          29.0,
+          15.0
+        ],
+        "confidence": 0.9255776214599609
+      }
+    ]
+  },
+  "paired_archive_report_comparison": {
+    "baseline": {
+      "reports": 78,
+      "ocr_nonempty": 78,
+      "ocr_observed_max": 256,
+      "ocr_at_256_cap": 15,
+      "ocr_bbox_count": 11544,
+      "verdicts": {
+        "incomplete": 78
+      }
+    },
+    "optimized": {
+      "reports": 360,
+      "ocr_nonempty": 360,
+      "ocr_observed_max": 256,
+      "ocr_at_256_cap": 58,
+      "ocr_bbox_count": 39283,
+      "verdicts": {
+        "incomplete": 360
+      }
+    },
+    "same_bytes_paired": 78,
+    "identical_report_semantics": 78,
+    "different_ordinals": [],
+    "differences_keep_coverage_and_verdict": []
+  },
+  "synthetic_before_fixes": {
+    "summary": {
+      "cases": 10,
+      "passed": 9,
+      "failures": [
+        "png_noncolumn_same_color"
+      ]
+    },
+    "additional_svg_opaque_cover": {
+      "verdict": "pass",
+      "coverage": {
+        "pass": 41,
+        "violation": 0,
+        "unknown": 0,
+        "not_applicable": 0
+      }
+    }
+  },
+  "synthetic_final": {
+    "summary": {
+      "cases": 11,
+      "passed": 11,
+      "failures": []
+    },
+    "cases": [
+      {
+        "case": "svg_dense_pass",
+        "expected": {
+          "verdict": "pass",
+          "ratio_status": "pass",
+          "bbox": [
+            563,
+            181,
+            40,
+            120
+          ],
+          "ratio": 3.0
+        },
+        "actual": {
+          "verdict": "pass",
+          "ratio_status": "pass",
+          "ratio": 3.0,
+          "bbox": [
+            563.0,
+            181.0,
+            40.0,
+            120.0
+          ],
+          "coverage": {
+            "pass": 41,
+            "violation": 0,
+            "unknown": 0,
+            "not_applicable": 0
+          },
+          "source_page": 12,
+          "source_clause": "1"
+        },
+        "ok": true
+      },
+      {
+        "case": "svg_dense_low_ratio",
+        "expected": {
+          "verdict": "violations",
+          "ratio_status": "violation",
+          "bbox": [
+            563,
+            181,
+            40,
+            100
+          ],
+          "ratio": 2.5
+        },
+        "actual": {
+          "verdict": "violations",
+          "ratio_status": "violation",
+          "ratio": 2.5,
+          "bbox": [
+            563.0,
+            181.0,
+            40.0,
+            100.0
+          ],
+          "coverage": {
+            "pass": 40,
+            "violation": 1,
+            "unknown": 0,
+            "not_applicable": 0
+          },
+          "source_page": 12,
+          "source_clause": "1"
+        },
+        "ok": true
+      },
+      {
+        "case": "svg_dense_wrong_tag",
+        "expected": {
+          "verdict": "violations",
+          "ratio_status": "pass",
+          "bbox": [
+            563,
+            181,
+            40,
+            120
+          ],
+          "ratio": 3.0
+        },
+        "actual": {
+          "verdict": "violations",
+          "ratio_status": "pass",
+          "ratio": 3.0,
+          "bbox": [
+            563.0,
+            181.0,
+            40.0,
+            120.0
+          ],
+          "coverage": {
+            "pass": 40,
+            "violation": 1,
+            "unknown": 0,
+            "not_applicable": 0
+          },
+          "source_page": 12,
+          "source_clause": "1"
+        },
+        "ok": true,
+        "tag": {
+          "actual": {
+            "tag": "LT-X01"
+          },
+          "expected": {
+            "tag": "LT-101"
+          },
+          "status": "violation"
+        }
+      },
+      {
+        "case": "svg_opaque_cover",
+        "expected": {
+          "acceptable_outcomes": [
+            "incomplete",
+            "violations",
+            "unsupported_svg"
+          ]
+        },
+        "actual": {
+          "http_status": 201,
+          "verdict": "violations",
+          "coverage": {
+            "pass": 0,
+            "violation": 6,
+            "unknown": 1,
+            "not_applicable": 0
+          },
+          "error_code": null
+        },
+        "ok": true
+      },
+      {
+        "case": "svg_missing_tag",
+        "expected": {
+          "verdict": "violations",
+          "ratio_status": "pass"
+        },
+        "actual": {
+          "verdict": "violations",
+          "ratio_status": "pass",
+          "ratio": 3.0,
+          "bbox": [
+            563.0,
+            181.0,
+            40.0,
+            120.0
+          ],
+          "coverage": {
+            "pass": 38,
+            "violation": 1,
+            "unknown": 0,
+            "not_applicable": 0
+          },
+          "source_page": 12,
+          "source_clause": "1"
+        },
+        "ok": true,
+        "tag": {
+          "actual": {
+            "tag": null
+          },
+          "expected": {
+            "tag": "LT-101"
+          },
+          "status": "violation"
+        }
+      },
+      {
+        "case": "svg_broken_attachment",
+        "expected": {
+          "verdict": "violations",
+          "attachment": "violation"
+        },
+        "actual": {
+          "verdict": "violations",
+          "attachment": "violation"
+        },
+        "ok": true
+      },
+      {
+        "case": "svg_unidentified_rect",
+        "expected": {
+          "verdict": "incomplete",
+          "ratio_status": "unknown"
+        },
+        "actual": {
+          "verdict": "incomplete",
+          "ratio_status": "unknown",
+          "ratio": null,
+          "bbox": null,
+          "coverage": {
+            "pass": 0,
+            "violation": 0,
+            "unknown": 1,
+            "not_applicable": 0
+          },
+          "source_page": 12,
+          "source_clause": "1"
+        },
+        "ok": true
+      },
+      {
+        "case": "png_identifiable_train_ratio_pass",
+        "expected": {
+          "verdict": "incomplete",
+          "ratio_status": "pass",
+          "bbox": [
+            20,
+            30,
+            40,
+            150
+          ],
+          "ratio": 3.75
+        },
+        "actual": {
+          "verdict": "incomplete",
+          "ratio_status": "pass",
+          "ratio": 3.75,
+          "bbox": [
+            20.0,
+            30.0,
+            40.0,
+            150.0
+          ],
+          "coverage": {
+            "pass": 1,
+            "violation": 0,
+            "unknown": 2,
+            "not_applicable": 0
+          },
+          "source_page": 12,
+          "source_clause": "1"
+        },
+        "ok": true
+      },
+      {
+        "case": "png_identifiable_train_ratio_below",
+        "expected": {
+          "verdict": "violations",
+          "ratio_status": "violation",
+          "bbox": [
+            20,
+            30,
+            40,
+            100
+          ],
+          "ratio": 2.5
+        },
+        "actual": {
+          "verdict": "violations",
+          "ratio_status": "violation",
+          "ratio": 2.5,
+          "bbox": [
+            20.0,
+            30.0,
+            40.0,
+            100.0
+          ],
+          "coverage": {
+            "pass": 0,
+            "violation": 1,
+            "unknown": 2,
+            "not_applicable": 0
+          },
+          "source_page": 12,
+          "source_clause": "1"
+        },
+        "ok": true
+      },
+      {
+        "case": "png_threshold_uncertain",
+        "expected": {
+          "verdict": "incomplete",
+          "ratio_status": "unknown",
+          "bbox": [
+            20,
+            30,
+            40,
+            120
+          ],
+          "ratio": 3.0
+        },
+        "actual": {
+          "verdict": "incomplete",
+          "ratio_status": "unknown",
+          "ratio": 3.0,
+          "bbox": [
+            20.0,
+            30.0,
+            40.0,
+            120.0
+          ],
+          "coverage": {
+            "pass": 0,
+            "violation": 0,
+            "unknown": 3,
+            "not_applicable": 0
+          },
+          "source_page": 12,
+          "source_clause": "1"
+        },
+        "ok": true
+      },
+      {
+        "case": "png_noncolumn_same_color",
+        "expected": {
+          "verdict": "incomplete",
+          "ratio_status": "unknown"
+        },
+        "actual": {
+          "verdict": "incomplete",
+          "ratio_status": "unknown",
+          "ratio": null,
+          "bbox": null,
+          "coverage": {
+            "pass": 0,
+            "violation": 0,
+            "unknown": 3,
+            "not_applicable": 0
+          },
+          "source_page": 12,
+          "source_clause": "1"
+        },
+        "ok": true
+      }
+    ]
+  },
+  "limitations": [
+    "All genuine-PNG normative reports were incomplete. Zero confirmed violations means no geometry verdict for these originals.",
+    "OCR word presence and confidence are observations. Only the selected title was independently checked for correctness in this acceptance suite.",
+    "A report can contain at most 256 OCR words and the corpus count at the ceiling does not prove exactly how many were omitted.",
+    "SVG coverage handles opaque, axis-aligned rectangles covering the full canvas. Partial and arbitrary geometric overlaps still need visual confirmation."
+  ]
+}

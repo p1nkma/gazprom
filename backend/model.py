@@ -28,10 +28,15 @@ class ModelSettings:
     provider: Literal["demo_parser", "yandex"] = "demo_parser"
     folder_id: str = ""
     api_key: str = field(default="", repr=False)
+    allow_real_png: bool = False
 
     def __post_init__(self):
         if self.provider not in {"demo_parser", "yandex"}:
             raise ValueError("CASE8_MODEL_PROVIDER: допустимы demo_parser и yandex")
+
+    @property
+    def real_png_allowed(self) -> bool:
+        return self.allow_real_png and self.provider == "demo_parser"
 
     @property
     def available(self) -> bool:
@@ -49,7 +54,10 @@ class ModelSettings:
     def from_env(cls) -> "ModelSettings":
         provider = os.environ.get("CASE8_MODEL_PROVIDER", "demo_parser").strip()
         if provider != "yandex":
-            return cls(provider=provider)
+            return cls(
+                provider=provider,
+                allow_real_png=os.environ.get("CASE8_ALLOW_REAL_PNG") == "1",
+            )
         return cls(
             provider=provider,
             folder_id=os.environ.get("YANDEX_FOLDER_ID", "").strip(),

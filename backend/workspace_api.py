@@ -8,14 +8,18 @@ from fastapi.responses import Response
 from .contracts import AuditReport, ErrorResponse, Version
 from .errors import ApiError
 from .profile import CATALOG, CATALOG_VERSION, DEMO_SOURCE, RULESET_VERSION, ports_for
-from .workspace_commands import WorkspaceCommands, normalize_media
+from .workspace_commands import (
+    WorkspaceCommands,
+    normalize_media,
+    require_upload_attestation,
+)
 from .workspace_contracts import (
     AnswerInput,
     AuditInput,
+    CatalogEntry,
     Chat,
     ChatDetail,
     ChatInput,
-    CatalogEntry,
     Document,
     DocumentRename,
     GenerationInput,
@@ -99,18 +103,22 @@ def workspace_router(
         synthetic: Annotated[bool, Form()],
         text: Annotated[str | None, Form(max_length=4000)] = None,
     ) -> UploadResult:
-        if not synthetic:
-            raise ApiError(
-                400,
-                "synthetic_required",
-                "Подтвердите синтетическое происхождение файла",
-            )
+        require_upload_attestation(
+            synthetic, file.content_type, allow_real_png=commands.allow_real_png
+        )
         media = normalize_media(file.content_type)
         content = await file.read(FILE_LIMIT + 1)
         if len(content) > FILE_LIMIT:
             raise ApiError(413, "file_too_large", "Максимальный размер файла - 10 МиБ")
         return await run_in_threadpool(
-            commands.upload, chat_id, content, media, file.filename, text, key
+            commands.upload,
+            chat_id,
+            content,
+            media,
+            file.filename,
+            text,
+            key,
+            synthetic=synthetic,
         )
 
     @router.post("/chats/{chat_id}/generate", status_code=202)
@@ -236,6 +244,7 @@ def workspace_router(
             cloud_mode=cfg.provider == "yandex",
             model_name=cfg.model_name,
             model_available=cfg.available,
+            synthetic_only=not cfg.real_png_allowed,
         )
 
     return router

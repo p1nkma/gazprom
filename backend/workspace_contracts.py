@@ -159,7 +159,7 @@ class RuntimeSettings(Contract):
     cloud_mode: bool
     model_name: str | None
     model_available: bool
-    synthetic_only: Literal[True] = True
+    synthetic_only: bool = True
 
 
 class CatalogEntry(Contract):
