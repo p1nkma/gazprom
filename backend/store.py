@@ -128,7 +128,12 @@ class Store:
         stored_svg.write_bytes(svg)
         observed_svg = stored_svg.read_bytes()
         observed = observe_svg(observed_svg, svg_id)
-        scene = planned if planned is not None else observed
+        scene = observed
+        if planned is not None:
+            positions = {node.id: node.label_position for node in observed.nodes}
+            for node in planned.nodes:
+                node.label_position = positions.get(node.id)
+            scene = planned
         scene_json = scene.model_dump_json(by_alias=True, indent=2).encode("utf-8")
         version = Version(
             id=version_id,

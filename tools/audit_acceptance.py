@@ -2,6 +2,8 @@
 
 import argparse
 import json
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -93,7 +95,7 @@ def samples() -> list[Sample]:
     return result
 
 
-def labels(items: set[FindingKey] | frozenset[FindingKey]) -> list[dict]:
+def labels(items: Iterable[FindingKey]) -> list[dict]:
     return [{"rule_id": rule, "target_ids": list(targets)} for rule, targets in sorted(items)]
 
 
@@ -111,25 +113,26 @@ def evaluate() -> dict:
                 "upload", None, sample.svg, slide_source(False), None, digest(sample.svg)
             )
             report = result.report
-            actual = {
+            expected = Counter(sample.expected)
+            actual = Counter(
                 (finding.rule_id, tuple(sorted(finding.target_ids)))
                 for finding in report.findings if finding.status == "violation"
-            }
-            missed = sample.expected - actual
-            false_positives = actual - sample.expected
+            )
+            missed = expected - actual
+            false_positives = actual - expected
             expected_verdict = "violations" if sample.expected else "pass"
             ok = not missed and not false_positives and report.verdict == expected_verdict
             totals = counts[sample.split]
             totals["samples"] += 1
-            totals["expected"] += len(sample.expected)
-            totals["found"] += len(actual & sample.expected)
-            totals["missed"] += len(missed)
-            totals["false_positives"] += len(false_positives)
+            totals["expected"] += expected.total()
+            totals["found"] += (actual & expected).total()
+            totals["missed"] += missed.total()
+            totals["false_positives"] += false_positives.total()
             totals["failed"] += not ok
             recorded.append({
                 "file": f"{sample.name}.svg", "family": sample.family, "split": sample.split,
                 "fault": sample.fault, "expected": labels(sample.expected),
-                "actual": labels(actual), "verdict": report.verdict, "ok": ok,
+                "actual": labels(actual.elements()), "verdict": report.verdict, "ok": ok,
                 "elapsed_ms": round((perf_counter() - started) * 1000, 2),
             })
     return {"profile": "demo-1", "splits": counts, "cases": recorded}

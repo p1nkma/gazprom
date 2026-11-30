@@ -108,7 +108,7 @@ def compare_audits(before: AuditReport, after: AuditReport) -> AuditComparison:
         )
     old = findings_by_occurrence(before.findings)
     new = findings_by_occurrence(after.findings)
-    ignore = {"evidence", "explanation"}
+    ignore = {"evidence": True, "explanation": True, "source_ref": {"href"}}
     return AuditComparison(
         before_report_id=before.id,
         after_report_id=after.id,

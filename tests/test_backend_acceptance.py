@@ -1,3 +1,4 @@
+import json
 import os
 import time
 from pathlib import Path
@@ -11,13 +12,34 @@ from fastapi.testclient import TestClient
 from backend.api import create_app
 from backend.errors import ApiError
 from backend.model import RasterObservation
-from tools.audit_acceptance import evaluate
+from backend.store import Store
+from tools.audit_acceptance import evaluate, samples
 
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
 
 class DemoAuditTests(TestCase):
+    def test_repeated_violation_is_a_false_positive(self):
+        sample = next(sample for sample in samples() if sample.fault == "ratio")
+        persist = Store.persist
+
+        def duplicate_violation(*args):
+            result = persist(*args)
+            violation = next(f for f in result.report.findings if f.status == "violation")
+            result.report.findings.append(violation)
+            return result
+
+        with patch("tools.audit_acceptance.samples", return_value=[sample]), patch.object(
+            Store, "persist", duplicate_violation
+        ):
+            results = evaluate()
+        metrics = results["splits"][sample.split]
+        self.assertEqual((metrics["found"], metrics["false_positives"], metrics["failed"]), (1, 1, 1))
+        case, = results["cases"]
+        self.assertEqual(case["actual"], case["expected"] * 2)
+        self.assertFalse(case["ok"])
+
     def test_layouts_and_expected_findings(self):
         results = evaluate()
         self.assertEqual(len(results["cases"]), 24)
@@ -72,6 +94,15 @@ class BackendAcceptanceTests(TestCase):
         response = client.get(href.removeprefix("/api/v1/"))
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
+
+    def test_direct_generation_exports_label_positions(self):
+        with self.client() as client:
+            intent = json.loads((FIXTURES / "demo-1/intent-k101.json").read_bytes())
+            version = self.post(client, "generations", 201, json=intent)["version"]
+            nodes = self.scene(client, version)["nodes"]
+            self.assertEqual({node["id"]: node["label_position"] for node in nodes}, {
+                "k-101": [130, 88], "lt-101": [230, 118],
+            })
 
     def test_clarification_survives_restart_and_first_export_passes(self):
         with self.client() as client:

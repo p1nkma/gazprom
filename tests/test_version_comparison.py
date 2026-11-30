@@ -63,6 +63,18 @@ class VersionComparisonTests(TestCase):
             f"versions/{target}/comparison", params={"base_version_id": base, **params}
         )
 
+    def test_source_link_availability_does_not_change_finding(self):
+        version = self.upload()
+        report_id = self.audit(version["id"])
+        report = AuditReport.model_validate(self.client.get(f"reports/{report_id}").json())
+        updated = report.model_copy(deep=True)
+        finding = next(f for f in updated.findings if f.rule_id == "demo.column.min_ratio")
+        finding.source_ref.href = "/different-slide-url"
+        self.assertEqual(compare_audits(report, updated).changes, [])
+        finding.source_ref.clause = "changed-clause"
+        change, = compare_audits(report, updated).changes
+        self.assertEqual(change.id, finding.id)
+
     def test_manual_edit_and_audit_comparison(self):
         base = self.upload()
         before = self.audit(base["id"])
