@@ -569,7 +569,7 @@ def observe_svg(data: bytes, artifact_id: UUID) -> Scene:
             if target := attrs.get("data-for"):
                 if target in labels or len(tag) > 200:
                     raise unsupported("Ожидается одна короткая подпись на объект")
-                labels[target] = (tag, identifier, attrs.get("font-family"))
+                labels[target] = (tag, identifier, attrs.get("font-family"), anchor)
         elif name == "line" and "data-role" in attrs:
             if (
                 attrs["data-role"] not in {"attachment", "process-flow"}
@@ -582,10 +582,11 @@ def observe_svg(data: bytes, artifact_id: UUID) -> Scene:
                 if points[0] != points[1]:
                     links.append((identifier, attrs, points))
 
-    for node_id, (tag, label_id, font) in labels.items():
+    for node_id, (tag, label_id, font, anchor) in labels.items():
         if node := nodes.get(node_id):
             node.tag_raw = tag
             node.label_font_family = font
+            node.label_position = anchor
             node.evidence.append(
                 evidence(artifact_id, label_id, None).model_copy(
                     update={"reason": "Рамка текста не измерялась"}

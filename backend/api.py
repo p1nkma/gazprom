@@ -27,6 +27,7 @@ from .http_limits import RequestLimit
 from .model import ModelSettings
 from .profile import SLIDE_HREF, slide_source
 from .store import Store, digest
+from .version_comparison import VersionComparison, compare_versions
 from .workspace_api import REQUEST_LIMIT, workspace_router
 from .workspace_commands import WorkspaceCommands
 from .workspace_editing import WorkspaceEditing
@@ -265,6 +266,17 @@ def create_app() -> FastAPI:
     @api.get("/reports/{report_id}")
     def get_report(report_id: UUID) -> AuditReport:
         return workspace.report(report_id) or store.report(report_id)
+
+    @api.get("/versions/{version_id}/comparison")
+    def get_version_comparison(
+        version_id: UUID,
+        base_version_id: UUID,
+        before_report_id: UUID | None = None,
+        after_report_id: UUID | None = None,
+    ) -> VersionComparison:
+        return compare_versions(
+            workspace, base_version_id, version_id, before_report_id, after_report_id
+        )
 
     @api.get("/reports/{report_id}/exports/json", response_model=AuditReport)
     def export_report_json(report_id: UUID, response: Response, download: bool = False):
