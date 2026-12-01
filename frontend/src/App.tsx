@@ -175,6 +175,13 @@ function App() {
   const [graphDirty, setGraphDirty] = useState(false);
   const graphDirtyRef = useRef(false);
   graphDirtyRef.current = graphDirty;
+  const draftGraph = useRef<{ versionId: string; graph: EditorGraph } | null>(null);
+  const [draftAudit, setDraftAudit] = useState<{
+    documentId: string;
+    baseVersionId: string;
+    version: Version;
+    report: AuditReport;
+  }>();
   const [cloudAttested, setCloudAttested] = useState(false);
   const [insertion, setInsertion] = useState<{ kind: SymbolKind; requestId: string }>();
   const htmlReportDialog = useRef<HTMLDialogElement>(null);
@@ -191,7 +198,9 @@ function App() {
   activeDocumentId.current = documentId;
   const bundle = view?.version.id === versionId ? view : undefined;
   const version = bundle?.version;
-  const reports = bundle?.reports ?? [];
+  const activeDraftAudit = draftAudit && draftAudit.documentId === documentId && draftAudit.baseVersionId === versionId
+    ? draftAudit : undefined;
+  const reports = activeDraftAudit ? [...(bundle?.reports ?? []), activeDraftAudit.report] : (bundle?.reports ?? []);
   const report = reports.find((item) => item.id === selectedReport) ?? reports.at(-1);
   const assignments = chatAssignments(dialog?.messages ?? []);
   const selectedAssignmentKey = assignmentSelection?.chatId === chatId && assignmentSelection.versionId === versionId
@@ -205,9 +214,10 @@ function App() {
     jobs.find((item) => item.status === "needs_input") ?? jobs[0];
   const waitingJob = currentJob?.status === "needs_input" ? currentJob : undefined;
   const pending = Boolean(trackedJob) || jobs.some(isJobPending);
+  const knownVersionIds = [versionId, version?.parent_id, activeDraftAudit?.version.id].filter(Boolean);
   const patchId = pickedPatch?.documentId === documentId ? pickedPatch.id : jobs.flatMap((item) => {
     const referencesVersion = item.result_refs.some(
-      (ref) => ref.kind === "version" && [versionId, version?.parent_id].includes(ref.id),
+      (ref) => ref.kind === "version" && knownVersionIds.includes(ref.id),
     );
     return referencesVersion ? item.result_refs.filter((ref) => ref.kind === "patch") : [];
   })[0]?.id;
@@ -328,13 +338,28 @@ function App() {
         }
         const resultVersion = job.result_refs.find((ref) => ref.kind === "version");
         const resultReport = job.result_refs.find((ref) => ref.kind === "report");
-        if (resultVersion && !graphDirtyRef.current && (job.status === "completed" || job.status === "partial")) {
+        if (resultVersion && (job.status === "completed" || job.status === "partial")) {
           const loaded = await api.version(resultVersion.id);
           if (signal.aborted) return;
-          if (!graphDirtyRef.current) selectDocument(loaded.document_id, loaded.id);
-          if (resultReport) {
-            setSelectedReport(resultReport.id);
+          if (loaded.origin === "snapshot" && resultReport && loaded.document_id === activeDocumentId.current) {
+            const loadedReport = await api.report(resultReport.id);
+            if (signal.aborted) return;
+            setDraftAudit({
+              documentId: loaded.document_id,
+              baseVersionId: loaded.parent_id ?? "",
+              version: loaded,
+              report: loadedReport,
+            });
+            setSelectedReport(loadedReport.id);
+            setFindingId("");
             setInspector("report");
+          } else if (!graphDirtyRef.current) {
+            setDraftAudit(undefined);
+            selectDocument(loaded.document_id, loaded.id);
+            if (resultReport) {
+              setSelectedReport(resultReport.id);
+              setInspector("report");
+            }
           }
         }
         setTrackedJob("");
@@ -385,7 +410,11 @@ function App() {
   }, [patchId, versionId, revision]);
 
   function selectDocument(id: string, exactVersion = "") {
-    if (id !== documentId || exactVersion !== versionId) setGraphDirty(false);
+    if (id !== documentId || exactVersion !== versionId) {
+      setGraphDirty(false);
+      setDraftAudit(undefined);
+      draftGraph.current = null;
+    }
     if (id) setTabs((current) => current.includes(id) ? current : [...current, id]);
     setDocumentId(id);
     setPinnedVersion(exactVersion);
@@ -513,8 +542,11 @@ function App() {
   }
 
   function sendMessage(text: string) {
-    if (!chatId || graphDirty || patchPreview) return;
+    if (!chatId || patchPreview) return;
     if (waitingJob?.question) { submitAnswer(text); return; }
+    const snapshotDraft = graphDirty && version && draftGraph.current?.versionId === version.id
+      ? draftGraph.current.graph
+      : undefined;
     void mutate(async () => {
       const selected = assignments.get(selectedAssignmentKey);
       const intent = selected ? { id: selected.id, revision: selected.revision }
@@ -526,6 +558,7 @@ function App() {
         ...(report ? { report_id: report.id } : {}),
         ...(intent ? { intent_ref: intent } : {}),
         ...(region ? { ocr_region: region } : {}),
+        ...(snapshotDraft ? { draft_graph: snapshotDraft } : {}),
       });
       if (accepted.job_id) setTrackedJob(accepted.job_id);
     });
@@ -535,6 +568,8 @@ function App() {
     if (!version || !activeDocument || !bundle) throw new Error("У листа нет активной версии для сохранения.");
     const saved = await api.saveGraph(activeDocument.id, version.id, graph);
     if (activeDocumentId.current !== saved.document_id) return;
+    setDraftAudit(undefined);
+    draftGraph.current = null;
     setPinnedVersion(saved.id);
     setView({ ...bundle, version: saved, editor: graph, reports: [] });
     setProject((previous) => previous && ({ ...previous, documents: previous.documents.map((item) =>
@@ -573,12 +608,17 @@ function App() {
     });
   }
 
-  const evidence = finding?.evidence.find(
-    (item) => item.bbox !== null && item.artifact_id === version?.source_artifact.id,
-  );
-  const canvasFindings = !graphDirty && version
+  const showDraftAuditEvidence = Boolean(activeDraftAudit && report?.id === activeDraftAudit.report.id);
+  const reportArtifactId = showDraftAuditEvidence
+    ? activeDraftAudit?.version.source_artifact.id
+    : version?.source_artifact.id;
+  const showEvidence = !graphDirty || showDraftAuditEvidence;
+  const evidence = showEvidence
+    ? finding?.evidence.find((item) => item.bbox !== null && item.artifact_id === reportArtifactId)
+    : undefined;
+  const canvasFindings = showEvidence && reportArtifactId
     ? findings.flatMap((item) => {
-      const box = item.evidence.find((ev) => ev.bbox !== null && ev.artifact_id === version.source_artifact.id)?.bbox;
+      const box = item.evidence.find((ev) => ev.bbox !== null && ev.artifact_id === reportArtifactId)?.bbox;
       return box ? [{ id: item.id, bbox: box, selected: item.id === findingId }] : [];
     })
     : [];
@@ -760,7 +800,11 @@ function App() {
           </div>
           <div className="workspace-viewer" ref={canvasPanel}>
             {editor ? <ObjectCanvas key={documentId} graph={editor} onSave={saveGraph} {...preferences}
-              onDirtyChange={setGraphDirty} evidence={!graphDirty ? evidence?.bbox : undefined}
+              onDirtyChange={setGraphDirty}
+              onDraftChange={(nextGraph, dirty) => {
+                draftGraph.current = dirty && version ? { versionId: version.id, graph: nextGraph } : null;
+              }}
+              evidence={evidence?.bbox}
               findings={canvasFindings} hoveredFindingId={hoveredFindingId}
               onHoverFinding={setHoveredFindingId} onSelectFinding={(id) => setFindingId(id)}
               insertion={insertion} onInserted={() => setInsertion(undefined)}
@@ -802,9 +846,15 @@ function App() {
             onApplyPatch={() => applyPatch(false)} onRejectPatch={rejectPatch} onUndoPatch={() => applyPatch(true)}
             onOpenHtml={() => { if (report) { setHtmlReportId(report.id); htmlReportDialog.current?.showModal(); } }}
             onOpenSheet={() => { if (dialogMode) setSection("projects"); else showInspector("sheet"); }}
-            note={graphDirty ? "Сохраните черновик листа перед обращением к ассистенту." : patchPreview ? "Закройте предпросмотр перед новой командой." : undefined}
+            note={patchPreview
+              ? "Закройте предпросмотр перед новой командой."
+              : graphDirty
+                ? (showDraftAuditEvidence
+                  ? "Отчёт сформирован по снимку черновика; исходная версия и текущие правки не изменены."
+                  : "Несохранённый черновик будет проверен по отдельному снимку без перезаписи версии.")
+                : undefined}
             previewingVersion={Boolean(version && activeDocument && version.id !== activeDocument.current_version_id)}
-            composerBlocked={graphDirty || patchPreview} patchLocked={graphDirty}
+            composerBlocked={patchPreview} patchLocked={graphDirty}
             contextLabel={region ? `Фрагмент ${region[2]} × ${region[3]} px` : undefined}
             onAttach={() => fileInput.current?.click()}
             onLocateFinding={() => { setSection("projects"); requestAnimationFrame(() => canvasPanel.current?.scrollIntoView({ block: "nearest" })); }}

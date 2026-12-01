@@ -191,7 +191,7 @@ class Version(Contract):
     id: UUID
     document_id: UUID
     parent_id: UUID | None = None
-    origin: Literal["generated", "upload", "manual", "patch", "undo"]
+    origin: Literal["generated", "upload", "manual", "patch", "undo", "snapshot"]
     source_is_synthetic: bool = Field(True, exclude_if=lambda value: value)
     catalog_version: str
     source_artifact: Artifact

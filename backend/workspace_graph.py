@@ -388,6 +388,63 @@ class GraphEditing:
                 db, f"{document_id}:editor:save", key, encode(body), Version, save
             )
 
+    def snapshot(self, document_id: UUID, body: GraphSave, key: str) -> Version:
+        with self.store.write() as (db, published):
+            document = require(db, "documents", document_id, Document)
+            return self._create_snapshot(db, published, document, body, key)
+
+    def snapshot_for_version(
+        self,
+        base_version_id: UUID,
+        graph: EditorGraph,
+        key: str,
+        *,
+        project_id: UUID | None = None,
+    ) -> Version:
+        with self.store.write() as (db, published):
+            base = require(db, "versions", base_version_id, Version)
+            document = require(db, "documents", base.document_id, Document)
+            if project_id is not None and document.project_id != project_id:
+                raise ApiError(404, "not_found", "Версия недоступна в этом проекте")
+            return self._create_snapshot(
+                db,
+                published,
+                document,
+                GraphSave(expected_version_id=base_version_id, graph=graph),
+                key,
+            )
+
+    def _create_snapshot(
+        self,
+        db: DB,
+        published: list[Path],
+        document: Document,
+        body: GraphSave,
+        key: str,
+    ) -> Version:
+        def create() -> Version:
+            base = require(db, "versions", body.expected_version_id, Version)
+            if base.document_id != document.id:
+                raise ApiError(
+                    404, "not_found", "Исходная версия не принадлежит этому листу"
+                )
+            self.require_editable(db, base)
+            self.store.source(base)
+            return self.publish(
+                db,
+                published,
+                body.graph,
+                project_id=document.project_id,
+                document_id=document.id,
+                parent=base,
+                origin="snapshot",
+                advance_current=False,
+            )
+
+        return idempotent(
+            db, f"{document.id}:editor:snapshot", key, encode(body), Version, create
+        )
+
     @staticmethod
     def stored_graph(db: DB, version_id: UUID) -> tuple[str] | None:
         return db.execute(
@@ -413,6 +470,8 @@ class GraphEditing:
         document_id: UUID,
         name: str | None = None,
         parent: Version | None = None,
+        origin: Literal["manual", "snapshot"] = "manual",
+        advance_current: bool = True,
     ) -> Version:
         previous = self.store.scene(parent) if parent else None
         planned = scene_for_graph(graph, previous)
@@ -436,7 +495,7 @@ class GraphEditing:
                 id=uuid4(),
                 document_id=document_id,
                 parent_id=parent.id if parent else None,
-                origin="manual",
+                origin=origin,
                 artifact_id=artifact_id,
                 source=saved,
                 media=SVG,
@@ -451,6 +510,7 @@ class GraphEditing:
                 project_id=project_id,
                 name=name,
                 fields=changed_fields(previous, actual),
+                advance_current=advance_current,
             )
             db.execute(
                 "INSERT INTO editor_graphs VALUES (?, ?)",

@@ -371,6 +371,7 @@ class WorkspaceStore:
         project_id: UUID,
         name: str | None,
         fields: list[tuple[str, str]] | None = None,
+        advance_current: bool = True,
     ) -> Document:
         document_id = str(version.document_id)
         if version.parent_id is None:
@@ -389,17 +390,24 @@ class WorkspaceStore:
         else:
             document = require(db, "documents", version.document_id, Document)
             assert document.project_id == project_id
-            if document.current_version_id != version.parent_id:
-                raise ApiError(
-                    409,
-                    "version_conflict",
-                    "У документа уже есть другая текущая версия",
+            if advance_current:
+                if document.current_version_id != version.parent_id:
+                    raise ApiError(
+                        409,
+                        "version_conflict",
+                        "У документа уже есть другая текущая версия",
+                    )
+                document = document.model_copy(update={"current_version_id": version.id})
+                db.execute(
+                    "UPDATE documents SET data = ? WHERE id = ?",
+                    (encode(document), document_id),
                 )
-            document = document.model_copy(update={"current_version_id": version.id})
-            db.execute(
-                "UPDATE documents SET data = ? WHERE id = ?",
-                (encode(document), document_id),
-            )
+            else:
+                parent = require(db, "versions", version.parent_id, Version)
+                if parent.document_id != version.document_id:
+                    raise ApiError(
+                        404, "not_found", "Версия не принадлежит этому документу"
+                    )
         (staging / SCENE_NAME).write_bytes(scene)
         path = self.artifacts / str(version.id)
         staging.rename(path)

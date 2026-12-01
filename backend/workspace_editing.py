@@ -14,7 +14,7 @@ from .edits import (
 from .errors import ApiError
 from .workspace_commands import observe
 from .workspace_contracts import Document, PatchCommand
-from .workspace_store import DB, WorkspaceStore, encode, idempotent, require
+from .workspace_store import DB, WorkspaceStore, encode, fetch, idempotent, require
 
 
 class ManualInput(Contract):
@@ -81,9 +81,19 @@ class WorkspaceEditing:
         with self.store.connect() as db:
             result = require(db, "patches", id, Patch)
             document = require(db, "documents", result.document_id, Document)
+            base = (
+                fetch(db, "versions", result.base_version_id, Version)
+                if result.status == "proposed"
+                else None
+            )
         if (
             result.status == "proposed"
             and result.base_version_id != document.current_version_id
+            and not (
+                base is not None
+                and base.origin == "snapshot"
+                and base.parent_id == document.current_version_id
+            )
         ):
             return result.model_copy(update={"status": "stale"})
         return result
@@ -121,15 +131,27 @@ class WorkspaceEditing:
             def change():
                 original = self.current(db, document, body.expected_version_id)
                 ops = operations_for(patch, body.operation_ids, reverse=reverse)
+                base_version = require(db, "versions", patch.base_version_id, Version)
                 if reverse:
                     self.undo_preconditions(db, patch, original, ops)
-                elif patch.status != "proposed" or original.id != patch.base_version_id:
-                    raise ApiError(
-                        409, "stale_patch", "Предложение относится к предыдущей версии"
+                    source_version = original
+                else:
+                    matches_snapshot = (
+                        base_version.origin == "snapshot"
+                        and base_version.parent_id == original.id
                     )
-                source = self.store.source(original)
+                    if patch.status != "proposed" or (
+                        original.id != patch.base_version_id and not matches_snapshot
+                    ):
+                        raise ApiError(
+                            409,
+                            "stale_patch",
+                            "Предложение относится к предыдущей версии",
+                        )
+                    source_version = base_version if matches_snapshot else original
+                source = self.store.source(source_version)
                 updated = apply_operations(
-                    source, ops, original.source_artifact.id, reverse=reverse
+                    source, ops, source_version.source_artifact.id, reverse=reverse
                 )
                 direction = "undo" if reverse else "patch"
                 version = self.publish(

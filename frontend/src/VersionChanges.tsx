@@ -42,6 +42,7 @@ const originNames: Record<Version["origin"], string> = {
   manual: "Ручная правка",
   patch: "Правка аудитора",
   undo: "Отмена правки",
+  snapshot: "Снимок черновика",
 };
 
 const objectNames: Record<Scene["nodes"][number]["kind"], string> = {

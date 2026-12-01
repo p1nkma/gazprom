@@ -2,11 +2,12 @@ import re
 from uuid import UUID
 
 from .archive_context import SCADA_SCOPE, ScreenRecord
-from .contracts import AuditReport, Contract, RasterRegion
+from .contracts import AuditReport, Contract, RasterRegion, Version
 from .errors import ApiError
 from .workspace_commands import WorkspaceCommands, ensure_project_version
 from .workspace_contracts import AuditInput, Chat, GenerationInput, IntentRef, Ref, Text
-from .workspace_store import append_message, encode, idempotent, require
+from .workspace_graph import EditorGraph, GraphEditing
+from .workspace_store import append_message, encode, get_intent, idempotent, require
 
 
 class AssistantInput(Contract):
@@ -15,6 +16,7 @@ class AssistantInput(Contract):
     report_id: UUID | None = None
     intent_ref: IntentRef | None = None
     ocr_region: RasterRegion | None = None
+    draft_graph: EditorGraph | None = None
     synthetic: bool = False
 
 
@@ -94,11 +96,39 @@ def request_kind(text: str, has_version: bool) -> str:
     return "reply"
 
 
-def command(commands: WorkspaceCommands, chat_id: UUID, body: AssistantInput, key: str, archive: dict[str, ScreenRecord]) -> AssistantAccepted:
+def command(
+    commands: WorkspaceCommands,
+    chat_id: UUID,
+    body: AssistantInput,
+    key: str,
+    archive: dict[str, ScreenRecord],
+    graph: GraphEditing | None = None,
+) -> AssistantAccepted:
     kind = request_kind(body.text, body.version_id is not None)
     if kind == "audit" and body.version_id is not None:
+        audit_version_id = body.version_id
+        if body.draft_graph is not None:
+            if commands.cloud_mode and not body.synthetic:
+                raise ApiError(
+                    400,
+                    "synthetic_required",
+                    "Подтвердите синтетическое происхождение пояснения",
+                )
+            if graph is None:
+                raise ApiError(500, "snapshot_unavailable", "Сервис снимков редактора недоступен")
+            with commands.store.connect() as db:
+                chat = require(db, "chats", chat_id, Chat)
+                if body.intent_ref:
+                    get_intent(db, body.intent_ref, chat.project_id)
+            snapshot = graph.snapshot_for_version(
+                body.version_id,
+                body.draft_graph,
+                f"{key}:snapshot",
+                project_id=chat.project_id,
+            )
+            audit_version_id = snapshot.id
         accepted = commands.start_audit(chat_id, AuditInput(
-            version_id=body.version_id, context=body.text, intent_ref=body.intent_ref,
+            version_id=audit_version_id, context=body.text, intent_ref=body.intent_ref,
             ocr_region=body.ocr_region, synthetic=body.synthetic,
         ), key, assistant_fingerprint=encode(body))
     elif kind == "generate":
@@ -123,7 +153,11 @@ def reply(commands: WorkspaceCommands, chat_id: UUID, body: AssistantInput, key:
             if body.report_id is not None:
                 report = require(db, "reports", body.report_id, AuditReport)
                 if body.version_id != report.version_id:
-                    raise ApiError(409, "report_version_mismatch", "Отчёт относится к другой версии листа")
+                    report_version = require(db, "versions", report.version_id, Version)
+                    if not (report_version.origin == "snapshot" and report_version.parent_id == body.version_id):
+                        raise ApiError(409, "report_version_mismatch", "Отчёт относится к другой версии листа")
+                    if all(ref.kind != "version" or ref.id != report.version_id for ref in refs):
+                        refs.append(Ref(kind="version", id=report.version_id))
 
             text = "Опишите оборудование для новой схемы или попросите проверить открытый лист."
             if kind == "audit":

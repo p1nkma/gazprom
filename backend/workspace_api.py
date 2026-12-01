@@ -152,7 +152,7 @@ def workspace_router(
 
     @router.post("/chats/{chat_id}/commands", status_code=202)
     def assistant_command(chat_id: UUID, body: AssistantInput, key: Key) -> AssistantAccepted:
-        result = command(commands, chat_id, body, key, worker.archive)
+        result = command(commands, chat_id, body, key, worker.archive, graph=graph)
         if result.job_id is not None:
             worker.wake.set()
         return result
@@ -200,8 +200,11 @@ def workspace_router(
         document_id: UUID,
         limit: Annotated[int, Query(ge=1, le=100)] = 25,
         before: UUID | None = None,
+        include_snapshots: bool = False,
     ) -> list[Version]:
-        return commands.versions(document_id, limit, before)
+        return commands.versions(
+            document_id, limit, before, include_snapshots=include_snapshots
+        )
 
     @router.post("/documents/{document_id}/versions", status_code=201)
     def create_version(document_id: UUID, body: ManualInput, key: Key) -> Version:
@@ -218,6 +221,10 @@ def workspace_router(
     @router.post("/documents/{document_id}/editor", status_code=201)
     def save_editor_graph(document_id: UUID, body: GraphSave, key: Key) -> Version:
         return graph.save(document_id, body, key)
+
+    @router.post("/documents/{document_id}/editor/snapshots", status_code=201)
+    def create_editor_snapshot(document_id: UUID, body: GraphSave, key: Key) -> Version:
+        return graph.snapshot(document_id, body, key)
 
     @router.get("/patches/{patch_id}")
     def get_patch(patch_id: UUID) -> Patch:

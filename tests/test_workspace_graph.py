@@ -352,3 +352,37 @@ class WorkspaceGraphTests(TestCase):
         plotted = next(el for el in root if el.get("id") == "branch_1")
         self.assertEqual(plotted.attrib["stroke-dasharray"], "6 4")
         self.assertEqual(plotted.attrib["stroke-width"], "3")
+
+    def test_snapshot_preserves_current_version_and_history(self):
+        from backend.workspace_contracts import Document
+        from backend.workspace_graph import GraphSave
+        from backend.workspace_store import require
+
+        created = self.editing.create(self.project.id, self.create, "create-snap")
+        v1 = self.editing.save(
+            created.document_id,
+            GraphSave(expected_version_id=created.id, graph=graph_data()),
+            "save-v1",
+        )
+        modified = graph_data()
+        modified["nodes"][0]["width"] = 80
+        snap = self.editing.snapshot(
+            created.document_id,
+            GraphSave(expected_version_id=v1.id, graph=modified),
+            "snap-1",
+        )
+        self.assertEqual(snap.origin, "snapshot")
+        self.assertEqual(snap.parent_id, v1.id)
+        with self.store.connect() as db:
+            doc = require(db, "documents", created.document_id, Document)
+        self.assertEqual(doc.current_version_id, v1.id)
+        user_versions = self.commands.versions(created.document_id, 25, None)
+        self.assertEqual([item.id for item in user_versions], [v1.id, created.id])
+        all_versions = self.commands.versions(
+            created.document_id, 25, None, include_snapshots=True
+        )
+        self.assertEqual(
+            [item.id for item in all_versions], [snap.id, v1.id, created.id]
+        )
+        self.assertEqual(self.editing.get(v1.id).nodes[0].width, 50)
+        self.assertEqual(self.editing.get(snap.id).nodes[0].width, 80)

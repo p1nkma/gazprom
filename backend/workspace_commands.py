@@ -226,13 +226,20 @@ class WorkspaceCommands:
         return ProjectDetail(**project.model_dump(), chats=chats, documents=documents)
 
     def versions(
-        self, document_id: UUID, limit: int, before: UUID | None
+        self,
+        document_id: UUID,
+        limit: int,
+        before: UUID | None,
+        *,
+        include_snapshots: bool = False,
     ) -> list[Version]:
         with self.store.connect() as db, db:
             db.execute("BEGIN")
             require(db, "documents", document_id, Document)
             query = "SELECT data FROM versions WHERE document_id = ?"
             args: list[str | int] = [str(document_id)]
+            if not include_snapshots:
+                query += " AND json_extract(data, '$.origin') != 'snapshot'"
             if before is not None:
                 cursor = db.execute(
                     "SELECT rowid FROM versions WHERE document_id = ? AND id = ?",

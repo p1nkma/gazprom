@@ -383,6 +383,71 @@ try {
   assert.equal(await cardButton.getAttribute("data-hovered"), null);
   console.log("Масштаб и мини-карта: шаги, 100%, Fit, resize, drag-рамка, крупная схема и sync-hover.");
 
+  const createdDraftSheet = page.waitForResponse((response) => response.request().method() === "POST" && /\/projects\/[^/]+\/editor$/.test(response.url()));
+  await button("Новый лист").click();
+  await create("Название листа", "Черновик для снимка");
+  await createdDraftSheet;
+  await editor.waitFor();
+  await button("Быстрая библиотека УГО").click();
+  await catalog.getByRole("button", { name: "Колонна", exact: true }).click();
+  await catalog.getByRole("button", { name: "Вставить на лист", exact: true }).click();
+  await catalog.getByRole("button", { name: "Закрыть библиотеку", exact: true }).click();
+  const baseSaved = await save();
+  assert.equal(baseSaved.origin, "manual");
+
+  await button("Показать весь лист").click();
+  const draftCol = editor.locator('[data-node-id][data-kind="column"]');
+  const draftColBoxBefore = await draftCol.boundingBox();
+  assert.ok(draftColBoxBefore);
+  await page.mouse.click(draftColBoxBefore.x + draftColBoxBefore.width / 2, draftColBoxBefore.y + draftColBoxBefore.height / 2);
+  await page.getByRole("group", { name: "Действия с выбранными объектами" }).getByRole("button", { name: "Размеры" }).click();
+  const dimsForm = page.getByRole("form", { name: "Размеры объекта" });
+  await dimsForm.getByLabel("Ширина").fill("80");
+  await dimsForm.getByRole("button", { name: "Применить", exact: true }).click();
+  assert.equal(await button("Сохранить версию").isEnabled(), true);
+
+  const pendingDraftCmd = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/commands"));
+  await assistant.getByRole("textbox", { name: "Запрос ассистенту" }).fill("Проверь схему и предложи исправления");
+  await assistant.getByRole("button", { name: "Отправить", exact: true }).click();
+  const draftAccepted = await (await pendingDraftCmd).json();
+  assert.equal(draftAccepted.kind, "audit");
+
+  const draftColNow = await draftCol.boundingBox();
+  assert.ok(draftColNow);
+  await page.mouse.move(draftColNow.x + draftColNow.width / 2, draftColNow.y + draftColNow.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(draftColNow.x + draftColNow.width / 2 + 45, draftColNow.y + draftColNow.height / 2 + 30, { steps: 5 });
+  await page.mouse.up();
+  const draftColAfterMove = await draftCol.boundingBox();
+  assert.ok(draftColAfterMove && draftColAfterMove.x > draftColNow.x + 15);
+
+  await editor.locator(".object-canvas-evidence").first().waitFor();
+  const draftJob = await (await page.request.get(`/api/v1/jobs/${draftAccepted.job_id}`)).json();
+  assert.equal(draftJob.status, "completed");
+  const draftSnapId = draftJob.result_refs.find((ref) => ref.kind === "version").id;
+  const draftReportId = draftJob.result_refs.find((ref) => ref.kind === "report").id;
+  const draftSnap = await (await page.request.get(`/api/v1/versions/${draftSnapId}`)).json();
+  const draftReport = await (await page.request.get(`/api/v1/reports/${draftReportId}`)).json();
+  assert.equal(draftSnap.origin, "snapshot");
+  assert.equal(draftSnap.parent_id, baseSaved.id);
+  assert.equal(draftReport.verdict, "violations");
+  assert.equal(draftReport.findings[0].actual.width, 80);
+
+  await assistant.locator(".conversation-report-anchor").getByText("Найдены нарушения", { exact: true }).waitFor();
+  assert.equal(await button("Сохранить версию").isEnabled(), true);
+  const draftColAfterJob = await draftCol.boundingBox();
+  assert.ok(draftColAfterJob && Math.abs(draftColAfterJob.x - draftColAfterMove.x) <= 2);
+
+  const docAfterDraftAudit = await (await page.request.get(`/api/v1/documents/${baseSaved.document_id}`)).json();
+  assert.equal(docAfterDraftAudit.current_version_id, baseSaved.id);
+  const userHistoryAfterDraft = await (await page.request.get(`/api/v1/documents/${baseSaved.document_id}/versions`)).json();
+  assert.ok(!userHistoryAfterDraft.some((item) => item.origin === "snapshot"));
+
+  const finalManualSave = await save();
+  assert.equal(finalManualSave.parent_id, baseSaved.id);
+  assert.equal(finalManualSave.origin, "manual");
+  console.log("Черновик и снимок: аудит несохранённой геометрии, сохранность текущей версии и живых правок.");
+
   await upload(resolve("../fixtures/demo-1/column-100x40.svg"), "Учебный файл");
   await page.getByText("Просмотр и аудит сохранённой схемы", { exact: true }).waitFor();
   const viewerTools = page.getByRole("group", { name: "Инструменты просмотра", exact: true });

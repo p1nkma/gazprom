@@ -107,3 +107,77 @@ class AssistantCommandTests(TestCase):
             reply_text = client.get(f"chats/{chat}").json()["messages"][-1]["text"]
             self.assertIn("F-101", reply_text)
             self.assertIn("нет учебного УГО", reply_text)
+
+    def test_unsaved_draft_audit_uses_snapshot_preserves_base_version_and_links_patch_and_reply(self):
+        with self.client() as client:
+            project, chat = self.open_workspace(client)
+            v0 = self.post(client, f"projects/{project}/editor", 201, json={"name": "Черновик"})
+            base_graph = {
+                "viewport": [0, 0, 960, 600],
+                "nodes": [
+                    {"id": "col-1", "kind": "column", "x": 100, "y": 100, "width": 40, "height": 120, "tag": "K-1"},
+                ],
+                "edges": [],
+            }
+            v1 = self.post(
+                client,
+                f"documents/{v0['document_id']}/editor",
+                201,
+                json={"expected_version_id": v0["id"], "graph": base_graph},
+            )
+            draft_graph = {
+                "viewport": [0, 0, 960, 600],
+                "nodes": [
+                    {"id": "col-1", "kind": "column", "x": 100, "y": 100, "width": 60, "height": 120, "tag": "K-1"},
+                ],
+                "edges": [],
+            }
+            accepted = self.post(client, f"chats/{chat}/commands", 202, json={
+                "text": "Проверь схему и предложи исправления",
+                "version_id": v1["id"],
+                "draft_graph": draft_graph,
+            })
+            self.assertEqual(accepted["kind"], "audit")
+            job = self.job(client, accepted["job_id"])
+            snap_id = self.ref(job, "version")
+            report_id = self.ref(job, "report")
+            patch_id = self.ref(job, "patch")
+
+            snap = client.get(f"versions/{snap_id}").json()
+            self.assertEqual(snap["origin"], "snapshot")
+            self.assertEqual(snap["parent_id"], v1["id"])
+            doc = client.get(f"documents/{v0['document_id']}").json()
+            self.assertEqual(doc["current_version_id"], v1["id"])
+            history_ids = [item["id"] for item in client.get(f"documents/{v0['document_id']}/versions").json()]
+            self.assertEqual(history_ids, [v1["id"], v0["id"]])
+
+            report = client.get(f"reports/{report_id}").json()
+            self.assertEqual(report["version_id"], snap_id)
+            self.assertEqual(report["verdict"], "violations")
+            self.assertEqual(report["findings"][0]["actual"]["width"], 60)
+
+            patch = client.get(f"patches/{patch_id}").json()
+            self.assertEqual(patch["base_version_id"], snap_id)
+            self.assertEqual(patch["status"], "proposed")
+
+            explained = self.post(client, f"chats/{chat}/commands", 202, json={
+                "text": "Почему есть замечание по корпусу?",
+                "version_id": v1["id"],
+                "report_id": report_id,
+            })
+            self.assertEqual(explained["kind"], "reply")
+            reply_text = client.get(f"chats/{chat}").json()["messages"][-1]["text"]
+            self.assertIn("нарушений: 1", reply_text)
+
+            applied = self.post(
+                client,
+                f"patches/{patch_id}/apply",
+                201,
+                json={"expected_version_id": v1["id"]},
+            )
+            self.assertEqual(applied["parent_id"], v1["id"])
+            self.assertEqual(applied["origin"], "patch")
+            self.assertEqual(
+                client.get(f"documents/{v0['document_id']}").json()["current_version_id"],
+                applied["id"],
+            )

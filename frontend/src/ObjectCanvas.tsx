@@ -44,6 +44,7 @@ interface ObjectCanvasProps {
   onInserted?: () => void;
   onFullscreen?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
+  onDraftChange?: (graph: EditorGraph, dirty: boolean) => void;
   showGrid?: boolean;
   showMinimap?: boolean;
   snapToGrid?: boolean;
@@ -129,8 +130,8 @@ function objectSelection(ids: string[]): GraphSelection | null {
 }
 
 export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, findings, hoveredFindingId, onHoverFinding,
-  onSelectFinding, insertion, onInserted, onFullscreen, onDirtyChange, showGrid = true, showMinimap = true,
-  snapToGrid = true }: ObjectCanvasProps) {
+  onSelectFinding, insertion, onInserted, onFullscreen, onDirtyChange, onDraftChange, showGrid = true,
+  showMinimap = true, snapToGrid = true }: ObjectCanvasProps) {
   const [history, setHistory] = useState(() => graphHistory(graph));
   const [savedSignature, setSavedSignature] = useState(() => graphSignature(graph));
   const [selected, setSelected] = useState<GraphSelection | null>(null);
@@ -272,17 +273,19 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, findings,
 
   useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
 
+  useEffect(() => onDraftChange?.(present, dirty), [present, dirty, onDraftChange]);
+
   useEffect(() => {
     if (!evidenceKey) {
       localizedEvidence.current = '';
       return;
     }
-    if (localizedEvidence.current !== evidenceKey && evidence && size[0] && size[1]) {
+    if (localizedEvidence.current !== evidenceKey && evidence && size[0] && size[1] && !activeDragKind) {
       localizedEvidence.current = evidenceKey;
       const fitted = fitCamera(evidence, size, 3);
       setManualCamera(fitted);
     }
-  }, [evidence, evidenceKey, size]);
+  }, [evidence, evidenceKey, size, activeDragKind]);
 
   function commit(next: EditorGraph) {
     setManualCamera((current) => current ?? cameraRef.current);

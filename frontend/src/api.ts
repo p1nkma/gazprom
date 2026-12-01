@@ -68,7 +68,7 @@ export interface Version extends Contract {
   id: string;
   document_id: string;
   parent_id: string | null;
-  origin: "generated" | "upload" | "manual" | "patch" | "undo";
+  origin: "generated" | "upload" | "manual" | "patch" | "undo" | "snapshot";
   source_is_synthetic?: boolean;
   catalog_version: string;
   source_artifact: Artifact;
@@ -428,6 +428,9 @@ export const api = {
   saveGraph: (documentId: string, versionId: string, graph: EditorGraph) => mutate<Version>(`/documents/${segment(documentId)}/editor`, {
     expected_version_id: versionId, graph,
   }),
+  snapshotGraph: (documentId: string, versionId: string, graph: EditorGraph) => mutate<Version>(`/documents/${segment(documentId)}/editor/snapshots`, {
+    expected_version_id: versionId, graph,
+  }),
   reports: (versionId: string) => request<AuditReport[]>(`${versionPath(versionId)}/reports`),
   report: (id: string) => request<AuditReport>(`/reports/${segment(id)}`),
   jobs: (chatId: string) => request<Job[]>(`${chatPath(chatId)}/jobs`),
@@ -446,7 +449,7 @@ export const api = {
   audit: (chatId: string, input: AuditInput, key?: string) =>
     mutate<JobAccepted>(`${chatPath(chatId)}/audits`, input, key),
   command: (chatId: string, input: Omit<AuditInput, "version_id" | "context"> & {
-    text: string; version_id?: string; report_id?: string;
+    text: string; version_id?: string; report_id?: string; draft_graph?: EditorGraph;
   }, key?: string) => mutate<{ kind: "audit" | "generate" | "reply"; job_id: string | null; message_id: string }>(
     `${chatPath(chatId)}/commands`, input, key,
   ),
