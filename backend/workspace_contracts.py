@@ -4,7 +4,16 @@ from uuid import UUID
 
 from pydantic import Field, StringConstraints
 
-from .contracts import Bounds, Contract, ErrorResponse, Kind, Port, SourceRef, Version
+from .contracts import (
+    Bounds,
+    Contract,
+    ErrorResponse,
+    Kind,
+    Port,
+    RasterRegion,
+    SourceRef,
+    Version,
+)
 
 Name = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
@@ -98,6 +107,7 @@ class AuditInput(Contract):
     intent_ref: IntentRef | None = None
     context: Text | None = None
     synthetic: bool = False
+    ocr_region: RasterRegion | None = Field(None, exclude_if=lambda value: value is None)
 
 
 class AnswerInput(Contract):

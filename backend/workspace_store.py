@@ -252,7 +252,12 @@ class WorkspaceStore:
 
     def current(self, id: UUID) -> Version | None:
         with self.connect() as db:
-            return fetch(db, "versions", id, Version)
+            version = fetch(db, "versions", id, Version)
+            if version and version.source_artifact.media_type == "image/png":
+                return version.model_copy(
+                    update={"source_is_synthetic": not is_real_png(db, id)}
+                )
+            return version
 
     def report(self, id: UUID) -> AuditReport | None:
         with self.connect() as db:
@@ -283,11 +288,20 @@ class WorkspaceStore:
         return self.artifacts / str(version.id) / SCENE_NAME
 
     def source(self, version: Version) -> bytes:
+        return self.read_artifact(self.source_path(version), version.source_artifact.sha256)
+
+    def scene(self, version: Version) -> Scene:
+        return Scene.model_validate_json(
+            self.read_artifact(self.scene_path(version), version.scene_artifact.sha256)
+        )
+
+    @staticmethod
+    def read_artifact(path: Path, expected_sha256: str) -> bytes:
         try:
-            data = self.source_path(version).read_bytes()
+            data = path.read_bytes()
         except FileNotFoundError as error:
             raise ArtifactMissing() from error
-        if digest(data) != version.source_artifact.sha256:
+        if digest(data) != expected_sha256:
             raise ApiError(
                 409, "artifact_mismatch", "Байты файла отличаются от сохранённой версии"
             )
@@ -313,6 +327,7 @@ class WorkspaceStore:
         media: MaterialType,
         scene: Scene,
         report_id: UUID | None = None,
+        source_is_synthetic: bool = True,
     ) -> tuple[Version, bytes]:
         base = f"/api/v1/versions/{id}"
         serialized = encode(scene).encode()
@@ -326,6 +341,7 @@ class WorkspaceStore:
             document_id=document_id,
             parent_id=parent_id,
             origin=origin,
+            source_is_synthetic=source_is_synthetic,
             catalog_version=CATALOG_VERSION,
             source_artifact=Artifact(
                 id=artifact_id,

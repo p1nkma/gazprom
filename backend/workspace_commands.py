@@ -1,7 +1,7 @@
 from pathlib import PurePosixPath
 from uuid import UUID, uuid4
 
-from .contracts import AuditReport, Intent, MaterialType, Version
+from .contracts import AuditReport, Intent, MaterialType, RasterRegion, Version
 from .errors import ApiError
 from .store import digest
 from .workspace_contracts import (
@@ -98,6 +98,15 @@ def require_upload_attestation(
         )
 
 
+def require_ocr_region_source(synthetic: bool, region: RasterRegion | None) -> None:
+    if region is not None and synthetic:
+        raise ApiError(
+            400,
+            "ocr_region_unsupported",
+            "Проверка области доступна для исходного PNG в локальном режиме",
+        )
+
+
 def observe(
     source: bytes,
     media: MaterialType,
@@ -105,7 +114,9 @@ def observe(
     *,
     synthetic: bool = True,
     recognize_text: bool = True,
+    ocr_region: RasterRegion | None = None,
 ):
+    require_ocr_region_source(synthetic, ocr_region)
     if media == "image/svg+xml":
         from .svg import observe_svg
 
@@ -113,7 +124,12 @@ def observe(
     from .raster import load_raster
 
     return load_raster(
-        source, media, artifact_id, synthetic=synthetic, recognize_text=recognize_text
+        source,
+        media,
+        artifact_id,
+        synthetic=synthetic,
+        recognize_text=recognize_text,
+        ocr_region=ocr_region,
     )
 
 
@@ -125,14 +141,22 @@ class WorkspaceCommands:
         self.cloud_mode = cloud_mode
         self.allow_real_png = allow_real_png and not cloud_mode
 
-    def audit_source_is_synthetic(self, db: DB, id: UUID, project_id: UUID) -> bool:
-        version = ensure_project_version(db, id, project_id)
+    def audit_source_is_synthetic(
+        self, db: DB, body: AuditInput, project_id: UUID
+    ) -> bool:
+        version = ensure_project_version(db, body.version_id, project_id)
         synthetic = not is_real_png(db, version.id)
         require_upload_attestation(
             synthetic,
             version.source_artifact.media_type,
             allow_real_png=self.allow_real_png,
         )
+        require_ocr_region_source(synthetic, body.ocr_region)
+        if body.ocr_region is not None:
+            from .raster import validate_ocr_region
+
+            _, _, width, height = self.store.scene(version).viewport
+            validate_ocr_region(body.ocr_region, width, height)
         return synthetic
 
     def document(self, document_id: UUID) -> Document:
@@ -291,6 +315,7 @@ class WorkspaceCommands:
                 document_id=uuid4(),
                 parent_id=None,
                 origin="upload",
+                source_is_synthetic=synthetic,
                 artifact_id=artifact_id,
                 source=saved,
                 media=media,
@@ -379,7 +404,7 @@ class WorkspaceCommands:
         with self.store.write() as (db, _):
             chat = require(db, "chats", chat_id, Chat)
             synthetic_source = self.audit_source_is_synthetic(
-                db, body.version_id, chat.project_id
+                db, body, chat.project_id
             )
 
             def start():
@@ -516,7 +541,7 @@ class WorkspaceCommands:
             inputs = load_job_inputs(db, source)
             if inputs.audit:
                 self.audit_source_is_synthetic(
-                    db, inputs.audit.version_id, source.project_id
+                    db, inputs.audit, source.project_id
                 )
 
             def start():

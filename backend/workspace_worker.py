@@ -311,7 +311,13 @@ class WorkspaceWorker:
                 else None
             )
         source = self.store.source(version)
-        scene = observe(source, media, version.source_artifact.id, synthetic=synthetic)
+        scene = observe(
+            source,
+            media,
+            version.source_artifact.id,
+            synthetic=synthetic,
+            ocr_region=payload.audit.ocr_region,
+        )
         observed_version = version.model_copy(
             update={"report_id": uuid4(), "created_at": now()}
         )
@@ -339,6 +345,7 @@ class WorkspaceWorker:
                 mode="manual",
                 model_issue=unchecked,
                 synthetic=synthetic,
+                ocr_region=payload.audit.ocr_region,
             )
 
         with self.store.write() as (db, _):

@@ -32,7 +32,7 @@ class RealPngOcrTests(unittest.TestCase):
                     text="К-101",
                     evidence=raster_evidence(artifact_id, (3, 5, 10, 8), "OCR", 0.99),
                 ),
-            ]
+            ], False
 
         with patch("backend.raster.read_text", side_effect=detected_text) as ocr:
             with self.assertRaises(ApiError) as corrupt:

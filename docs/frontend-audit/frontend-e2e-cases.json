@@ -1,0 +1,194 @@
+{
+  "app": "http://127.0.0.1:5175",
+  "transport": "Формы, файловый диалог и скачивание отчётов в Chrome. Сетевые ответы служат наблюдениями за действиями интерфейса.",
+  "scope": "Изолированное локальное хранилище, тестовые SVG/JPEG и выбранные оригинальные PNG. В отчёте нет исходников и полного OCR.",
+  "observed_settings": {
+    "cloud_mode": false,
+    "synthetic_only": false
+  },
+  "totals": {
+    "passed": 12,
+    "failed": 0,
+    "limitation": 2
+  },
+  "runtime_errors": [],
+  "cases": [
+    {
+      "case": "Чистый учебный SVG",
+      "status": "passed",
+      "duration_ms": 483,
+      "format": "SVG",
+      "verdict": "pass",
+      "violations": 0,
+      "json_download": true
+    },
+    {
+      "case": "Корпус учебной колонны 2,5:1",
+      "status": "passed",
+      "duration_ms": 467,
+      "format": "SVG",
+      "verdict": "violations",
+      "source": {
+        "document": "Слайд кейса №8 «ИИ-ассистент проектирования и аудита мнемосхем АСУТП»",
+        "page": 12,
+        "clause": "1",
+        "link_available": false
+      },
+      "observed_ratio": 2.5,
+      "threshold": 3,
+      "bbox": [
+        563,
+        181,
+        40,
+        100
+      ],
+      "overlay_verified": true,
+      "json_download": true
+    },
+    {
+      "case": "Повторяющийся тег в полностью размеченном учебном SVG",
+      "status": "passed",
+      "duration_ms": 489,
+      "format": "SVG",
+      "verdict": "violations",
+      "duplicate_tag_findings": 2,
+      "json_download": true
+    },
+    {
+      "case": "Подмена тега в загруженном SVG и текстовое пояснение",
+      "status": "limitation",
+      "duration_ms": 504,
+      "verdict": "pass",
+      "assignment_attached": false,
+      "text_sent": true,
+      "tag_rule_executed": false,
+      "limitation": "Для загруженного SVG текстовое пояснение не становится проверяемым заданием. Подменённый тег остался вне охвата, а заголовок «Проверка пройдена» этого не раскрывает."
+    },
+    {
+      "case": "Частичный отчёт по учебному JPEG",
+      "status": "passed",
+      "duration_ms": 1350,
+      "format": "JPEG",
+      "verdict": "incomplete",
+      "unknown": 3,
+      "json_download": true
+    },
+    {
+      "case": "Подлинный PNG: плотная мнемосхема",
+      "status": "passed",
+      "duration_ms": 2046,
+      "format": "PNG",
+      "verdict": "incomplete",
+      "words": 256,
+      "max_word_limit": true,
+      "violations": 0,
+      "json_download": true
+    },
+    {
+      "case": "Подлинный PNG: плотный табличный лист",
+      "status": "passed",
+      "duration_ms": 2219,
+      "format": "PNG",
+      "verdict": "incomplete",
+      "words": 256,
+      "max_word_limit": true,
+      "violations": 0,
+      "json_download": true
+    },
+    {
+      "case": "Подлинный PNG: небольшая панель",
+      "status": "passed",
+      "duration_ms": 1480,
+      "format": "PNG",
+      "verdict": "incomplete",
+      "words": 25,
+      "max_word_limit": false,
+      "violations": 0,
+      "json_download": true
+    },
+    {
+      "case": "Подлинный PNG: вариант ENG",
+      "status": "passed",
+      "duration_ms": 1976,
+      "format": "PNG",
+      "verdict": "incomplete",
+      "words": 100,
+      "max_word_limit": false,
+      "violations": 0,
+      "json_download": true
+    },
+    {
+      "case": "Подлинный PNG: вариант RUS",
+      "status": "limitation",
+      "duration_ms": 2236,
+      "format": "PNG",
+      "verdict": "incomplete",
+      "words": 104,
+      "max_word_limit": false,
+      "violations": 0,
+      "json_download": true,
+      "same_basename_rows": 2,
+      "same_basename_tabs": 2,
+      "limitation": "Варианты ENG и RUS с одинаковым именем загружаются отдельно. В списке и вкладках одинаковые подписи без языка или пути."
+    },
+    {
+      "case": "Выделение и повторный OCR области оригинального PNG",
+      "status": "passed",
+      "duration_ms": 1415,
+      "region": [
+        840,
+        14,
+        275,
+        60
+      ],
+      "words": 2,
+      "known_text": [
+        "КОЛОННА",
+        "К-1"
+      ],
+      "word_bboxes": [
+        [
+          901,
+          36,
+          106,
+          15
+        ],
+        [
+          1015,
+          36,
+          29,
+          15
+        ]
+      ],
+      "overlay_verified": true,
+      "json_download": true,
+      "verdict": "incomplete"
+    },
+    {
+      "case": "Повреждённый PNG отклонён с видимой ошибкой",
+      "status": "passed",
+      "duration_ms": 140,
+      "visible_error": true,
+      "http_status": 400,
+      "code": "invalid_raster",
+      "retained_previous_sheet": true
+    },
+    {
+      "case": "Генерация по заданию и повторная проверка ожидаемого LT-101",
+      "status": "passed",
+      "duration_ms": 1228,
+      "verdict": "pass",
+      "expected_tag": "LT-101",
+      "first_report_checked_tag": true,
+      "re_audit_kept_assignment": true,
+      "json_download": true
+    },
+    {
+      "case": "Лист и вкладки на ширине 390 px",
+      "status": "passed",
+      "duration_ms": 39,
+      "viewport_width": 390,
+      "document_width": 390
+    }
+  ]
+}

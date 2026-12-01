@@ -18,6 +18,9 @@ Kind = Literal["column", "vessel", "pump", "level_indicator", "pressure_indicato
 MaterialType = Literal["image/svg+xml", "image/png", "image/jpeg"]
 AuditMode = Literal["first_export", "upload", "manual"]
 Bounds = tuple[float, float, float, float]
+PixelOffset = Annotated[int, Field(strict=True, ge=0)]
+PixelSize = Annotated[int, Field(strict=True, gt=0)]
+RasterRegion = tuple[PixelOffset, PixelOffset, PixelSize, PixelSize]
 Point = tuple[float, float]
 Status = Literal["pass", "violation", "unknown", "not_applicable"]
 
@@ -169,6 +172,7 @@ class Scene(Contract):
     nodes: list[Node]
     edges: list[Edge]
     text_observations: list[TextObservation] = Field(default_factory=list)
+    ocr_truncated: bool = Field(False, exclude_if=lambda value: not value)
     navigation_main: Evidence | None = None
     raster_candidates: list[Node] = Field(default_factory=list)
 
@@ -185,6 +189,7 @@ class Version(Contract):
     document_id: UUID
     parent_id: UUID | None = None
     origin: Literal["generated", "upload", "manual", "patch", "undo"]
+    source_is_synthetic: bool = Field(True, exclude_if=lambda value: value)
     catalog_version: str
     source_artifact: Artifact
     scene_artifact: Artifact

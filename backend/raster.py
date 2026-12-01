@@ -19,6 +19,7 @@ from .contracts import (
     Intent,
     IntentFlow,
     Node,
+    RasterRegion,
     Scene,
     SourceRef,
     Status,
@@ -33,6 +34,7 @@ IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG"}
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_PIXELS = 16_000_000
 OCR_MIN_CONFIDENCE = 0.85
+OCR_CANDIDATE_LIMIT = 256
 
 
 def raster_evidence(
@@ -161,20 +163,32 @@ def detect_columns(
     return columns
 
 
-def read_text(image: Image.Image, artifact_id: UUID) -> list[TextObservation]:
+def validate_ocr_region(region: RasterRegion, width: float, height: float) -> None:
+    x, y, region_width, region_height = region
+    if x + region_width > width or y + region_height > height:
+        raise ApiError(
+            400,
+            "ocr_region_out_of_bounds",
+            "Область OCR должна целиком находиться в пределах исходного PNG",
+        )
+
+
+def read_text(
+    image: Image.Image, artifact_id: UUID
+) -> tuple[list[TextObservation], bool]:
     directory = environ.get("CASE8_TESSDATA_DIR")
     if not directory:
-        return []
+        return [], False
     path = Path(directory).resolve()
     languages = [
         lang for lang in ("eng", "rus") if (path / f"{lang}.traineddata").is_file()
     ]
     if not languages:
-        return []
+        return [], False
     try:
         from tesserocr import PSM, RIL, PyTessBaseAPI, iterate_level
     except ImportError:
-        return []
+        return [], False
 
     sample = image.copy()
     sample.thumbnail((3000, 3000))
@@ -188,8 +202,11 @@ def read_text(image: Image.Image, artifact_id: UUID) -> list[TextObservation]:
             api.Recognize()
             iterator = api.GetIterator()
             if iterator is None:
-                return results
-            for word in islice(iterate_level(iterator, RIL.WORD), 256):
+                return results, False
+            words = iterate_level(iterator, RIL.WORD)
+            for index, word in enumerate(islice(words, OCR_CANDIDATE_LIMIT + 1)):
+                if index == OCR_CANDIDATE_LIMIT:
+                    return results, True
                 if not (bbox := word.BoundingBox(RIL.WORD)):
                     continue
                 text = (word.GetUTF8Text(RIL.WORD) or "").strip()
@@ -219,8 +236,8 @@ def read_text(image: Image.Image, artifact_id: UUID) -> list[TextObservation]:
                     )
                 )
     except (OSError, RuntimeError, ValueError):
-        return results
-    return results
+        return results, False
+    return results, False
 
 
 def load_raster(
@@ -230,13 +247,26 @@ def load_raster(
     *,
     synthetic: bool = True,
     recognize_text: bool = True,
+    ocr_region: RasterRegion | None = None,
 ) -> Scene:
     image = decode_image(data, media_type)
+    sample = image
+    if ocr_region is not None:
+        validate_ocr_region(ocr_region, image.width, image.height)
+        x, y, width, height = ocr_region
+        sample = image.crop((x, y, x + width, y + height))
+    words, truncated = read_text(sample, artifact_id) if recognize_text else ([], False)
+    if ocr_region is not None:
+        for word in words:
+            if word.evidence.bbox is not None:
+                left, top, width, height = word.evidence.bbox
+                word.evidence.bbox = (x + left, y + top, width, height)
     return Scene(
         viewport=(0, 0, image.width, image.height),
         nodes=detect_columns(image, artifact_id, media_type) if synthetic else [],
         edges=[],
-        text_observations=read_text(image, artifact_id) if recognize_text else [],
+        text_observations=words,
+        ocr_truncated=truncated,
     )
 
 
@@ -381,6 +411,7 @@ def build_raster_report(
     mode: AuditMode | None = None,
     model_issue: str | None = None,
     synthetic: bool = True,
+    ocr_region: RasterRegion | None = None,
 ) -> AuditReport:
     artifact = version.source_artifact
     unknown = raster_evidence(
@@ -447,6 +478,34 @@ def build_raster_report(
                 {"text": None},
                 {"min_confidence": OCR_MIN_CONFIDENCE},
                 "Локальный OCR недоступен или не прочитал текст в этом кадре.",
+            )
+        )
+    if ocr_region is not None:
+        findings.append(
+            make_finding(
+                "demo.raster.ocr_region",
+                "unknown",
+                [],
+                [raster_evidence(artifact.id, ocr_region, "Границы области OCR")],
+                {"scope": "region"},
+                {"scope": "full_frame"},
+                "Для OCR выбрана только эта область исходного PNG.",
+            )
+        )
+    if scene.ocr_truncated:
+        findings.append(
+            make_finding(
+                "demo.raster.ocr_limit",
+                "unknown",
+                [],
+                [raster_evidence(artifact.id, ocr_region, "Область прохода OCR")],
+                {
+                    "truncated": True,
+                    "candidate_limit": OCR_CANDIDATE_LIMIT,
+                    "retained_words": len(scene.text_observations),
+                },
+                {"truncated": False},
+                "OCR вернул больше кандидатов, чем позволяет лимит. Часть слов отсутствует в отчёте.",
             )
         )
     for candidate in scene.raster_candidates:
