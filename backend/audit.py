@@ -16,6 +16,8 @@ from .contracts import (
 )
 from .profile import CATALOG, DEMO_SOURCE, MIN_COLUMN_RATIO, RULESET_VERSION
 
+IMPORTED_SVG_INTENT_RULESET_VERSION = f"{RULESET_VERSION}-imported-svg-1"
+
 
 def make_finding(
     rule: str,
@@ -50,6 +52,7 @@ def build_report(
     ratio_source: SourceRef,
     *,
     mode: AuditMode | None = None,
+    match_imported_tags: bool = False,
 ) -> AuditReport:
     columns = [node for node in scene.nodes if node.body_bounds is not None]
     unknown_location = Evidence(
@@ -96,10 +99,16 @@ def build_report(
         )
 
     if intent is not None:
-        findings.extend(check_intent(scene, intent, unknown_location))
+        findings.extend(
+            check_intent(scene, intent, unknown_location, match_imported_tags=match_imported_tags)
+        )
     if scene.scope.frame_complete:
         findings.extend(check_frame(scene, unknown_location))
-    return finish_report(version, intent, findings, mode=mode)
+    ruleset_version = (
+        IMPORTED_SVG_INTENT_RULESET_VERSION
+        if intent is not None and match_imported_tags else RULESET_VERSION
+    )
+    return finish_report(version, intent, findings, mode=mode, ruleset_version=ruleset_version)
 
 
 def finish_report(
@@ -108,6 +117,7 @@ def finish_report(
     findings: list[Finding],
     *,
     mode: AuditMode | None = None,
+    ruleset_version: str = RULESET_VERSION,
 ) -> AuditReport:
     if version.report_id is None:
         raise ValueError("Для отчёта требуется ID")
@@ -123,7 +133,7 @@ def finish_report(
         intent_id=intent.id if intent else None,
         intent_revision=intent.revision if intent else None,
         catalog_version=version.catalog_version,
-        ruleset_version=RULESET_VERSION,
+        ruleset_version=ruleset_version,
         mode=mode or ("first_export" if version.origin == "generated" else "upload"),
         source_sha256=version.source_artifact.sha256,
         coverage=Coverage.model_validate(dict(counts)),
@@ -200,12 +210,20 @@ def check_frame(scene: Scene, unknown_location: Evidence) -> list[Finding]:
 
 
 def check_intent(
-    scene: Scene, intent: Intent, unknown_location: Evidence
+    scene: Scene, intent: Intent, unknown_location: Evidence, *, match_imported_tags: bool = False
 ) -> list[Finding]:
     findings = []
     observed = {node.id: node for node in scene.nodes}
+    tag_counts = Counter()
+    unique_tags = {}
+    if match_imported_tags:
+        tag_counts.update(node.tag_raw for node in scene.nodes if node.tag_raw is not None)
+        unique_tags = {node.tag_raw: node for node in scene.nodes if tag_counts[node.tag_raw] == 1}
+    resolved_ids: dict[str, str] = {}
     for obj in intent.objects:
-        node = observed.get(obj.id)
+        node = observed.get(obj.id) or unique_tags.get(obj.tag)
+        if node is not None:
+            resolved_ids[obj.id] = node.id
         object_ok = node is not None and node.kind == obj.kind
         location = node.evidence[:1] if node else [unknown_location]
         findings.append(
@@ -227,6 +245,8 @@ def check_intent(
             explanation = f"Тег {tag} прочитан из SVG."
         elif tag:
             explanation = f"Ожидался тег {obj.tag}, в SVG прочитан {tag}."
+        elif tag_counts[obj.tag] > 1:
+            explanation = f"Тег {obj.tag} повторяется, поэтому объект задания нельзя сопоставить однозначно."
         else:
             explanation = f"Ожидаемый тег {obj.tag} отсутствует в SVG."
         findings.append(
@@ -247,6 +267,8 @@ def check_intent(
         source_id, target_id = (
             (link.from_id, link.to_id) if flow else (link.column_id, link.instrument_id)
         )
+        expected_source = resolved_ids.get(source_id, source_id)
+        expected_target = resolved_ids.get(target_id, target_id)
         matched = next(
             (
                 edge
@@ -255,7 +277,7 @@ def check_intent(
                 and (not flow or edge.direction == "forward")
                 and edge.source
                 and edge.to
-                and (edge.source.node_id, edge.to.node_id) == (source_id, target_id)
+                and (edge.source.node_id, edge.to.node_id) == (expected_source, expected_target)
             ),
             None,
         )
@@ -274,7 +296,7 @@ def check_intent(
             source_key: observed_source,
             target_key: observed_target,
         }
-        expected = {"attached": True, source_key: source_id, target_key: target_id}
+        expected = {"attached": True, source_key: expected_source, target_key: expected_target}
         if flow:
             actual["direction"] = candidate.direction if candidate else None
             expected["direction"] = "forward"

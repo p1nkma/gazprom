@@ -1,0 +1,66 @@
+{
+  "model_requested": "qwen/qwen3.8-flash",
+  "fixture_origin": "Fully synthetic, generated from drawing primitives without using archival pixels or identifiers.",
+  "prompt": "На учебном экране HMI найди вертикальный корпус колонны. Измеряем видимый серый корпус целиком со скруглёнными днищами. Исключи наружные линии, стрелки и блоки показаний. Верни JSON со строкой tag и bbox в пикселях исходного изображения в формате [x_min, y_min, x_max_exclusive, y_max_exclusive], начало слева сверху. Поле tag - дословная видимая позиционная метка белым шрифтом вверху внутри найденного корпуса. У такой метки есть буква K, дефис и цифры, например K-100. Если она нечитаема, верни пустую строку. Не пиши название типа аппарата. Если границы не определить, верни null вместо bbox. Размер изображения 480 × 460.",
+  "min_ratio": 3,
+  "cases": [
+    {
+      "case": "control",
+      "tag_expected": "K-901",
+      "expected_bbox_xyxy": [
+        176,
+        61,
+        260,
+        351
+      ],
+      "image_size": [
+        480,
+        460
+      ],
+      "reference_ratio": 3.4523809523809526,
+      "http": 200,
+      "request_id": "gen_2239101583025639425",
+      "model": "qwen/qwen3.8-flash",
+      "cost_rub": 0.01093707,
+      "observation": {
+        "tag": "K-901",
+        "bbox": [
+          350,
+          50,
+          650,
+          410
+        ]
+      },
+      "seconds": 4.49
+    },
+    {
+      "case": "defect",
+      "tag_expected": "K-902",
+      "expected_bbox_xyxy": [
+        149,
+        103,
+        243,
+        329
+      ],
+      "image_size": [
+        480,
+        460
+      ],
+      "reference_ratio": 2.404255319148936,
+      "http": 200,
+      "request_id": "gen_2239101585064988673",
+      "model": "qwen/qwen3.8-flash",
+      "cost_rub": 0.00655232,
+      "observation": {
+        "tag": "K-902",
+        "bbox": [
+          306,
+          108,
+          506,
+          347
+        ]
+      },
+      "seconds": 5.37
+    }
+  ]
+}

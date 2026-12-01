@@ -1,0 +1,281 @@
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from uuid import uuid4
+from xml.etree import ElementTree as ET
+
+from pydantic import ValidationError
+
+from backend.errors import ApiError
+from backend.store import Store
+from backend.workspace_commands import WorkspaceCommands
+from backend.workspace_contracts import ChatInput, ProjectInput
+from backend.workspace_editing import ManualInput, WorkspaceEditing
+from backend.workspace_store import WorkspaceStore
+
+DEMO = Path(__file__).resolve().parents[1] / "fixtures/demo-1/column-100x40.svg"
+NODES = [
+    {
+        "id": "col",
+        "kind": "column",
+        "x": 80,
+        "y": 90,
+        "width": 50,
+        "height": 150,
+        "tag": "K-101",
+    },
+    {
+        "id": "pump",
+        "kind": "pump",
+        "x": 300,
+        "y": 240,
+        "width": 60,
+        "height": 60,
+        "tag": "P-101",
+        "label": [350, 220],
+    },
+    {
+        "id": "sensor",
+        "kind": "level_indicator",
+        "x": 300,
+        "y": 110,
+        "width": 60,
+        "height": 60,
+        "tag": "L-101",
+    },
+]
+EDGES = [
+    {
+        "id": "flow",
+        "kind": "process_flow",
+        "from": {"node_id": "col", "port_id": "out"},
+        "to": {"node_id": "pump", "port_id": "in"},
+    },
+    {
+        "id": "sensor-link",
+        "kind": "instrument_attachment",
+        "from": {"node_id": "col", "port_id": "level-tap"},
+        "to": {"node_id": "sensor", "port_id": "signal"},
+    },
+]
+
+
+def graph_data():
+    return deepcopy({"viewport": [0, 0, 960, 600], "nodes": NODES, "edges": EDGES})
+
+
+class WorkspaceGraphTests(TestCase):
+    def setUp(self):
+        from backend.workspace_graph import GraphCreate, GraphEditing
+
+        self.directory = Path(self.enterContext(TemporaryDirectory()))
+        self.store = WorkspaceStore(Store(self.directory))
+        self.commands = WorkspaceCommands(self.store, cloud_mode=False)
+        self.editing = GraphEditing(self.store)
+        self.project = self.commands.create_project(
+            ProjectInput(name="Участок"), "project"
+        )
+        self.create = GraphCreate(name="Контур")
+
+    def test_graph_round_trip_publishes_auditable_svg_and_preserves_earlier_version(
+        self,
+    ):
+        from backend.workspace_graph import GraphEditing, GraphSave
+
+        first = self.editing.create(self.project.id, self.create, "create")
+        before = self.store.source(first)
+        request = GraphSave(expected_version_id=first.id, graph=graph_data())
+        saved = self.editing.save(first.document_id, request, "save")
+        reopened = GraphEditing(WorkspaceStore(Store(self.directory)))
+        self.assertEqual(reopened.get(saved.id), request.graph)
+        self.assertEqual(reopened.get(first.id).nodes, [])
+        self.assertEqual(self.store.source(first), before)
+        self.assertEqual(saved.parent_id, first.id)
+        self.assertEqual(saved.document_id, first.document_id)
+        self.assertEqual(
+            self.commands.document(first.document_id).current_version_id, saved.id
+        )
+
+        scene = self.store.scene(saved)
+        self.assertEqual(
+            [node.label_position for node in scene.nodes],
+            [(105, 165), (350, 220), (330, 140)],
+        )
+        flow, link = scene.edges
+        self.assertEqual(
+            (flow.source.port_id, flow.to.port_id, flow.direction),
+            ("out", "in", "forward"),
+        )
+        self.assertEqual(
+            (link.source.port_id, link.to.port_id), ("level-tap", "signal")
+        )
+        self.assertEqual(flow.points, ((130, 165), (300, 270)))
+        self.assertEqual(flow.evidence[0].bbox, (130, 165, 170, 105))
+        drawing = ET.fromstring(self.store.source(saved))
+        plotted = next(element for element in drawing if element.get("id") == "flow")
+        points = [
+            tuple(map(float, pair.split(",")))
+            for pair in plotted.attrib["points"].split()
+        ]
+        self.assertEqual(points, [(130, 165), (215, 165), (215, 270), (300, 270)])
+
+    def test_save_replays_an_idempotent_request_and_rejects_stale_version(self):
+        from backend.workspace_graph import GraphSave
+
+        first = self.editing.create(self.project.id, self.create, "create")
+        self.assertEqual(
+            self.editing.create(self.project.id, self.create, "create"), first
+        )
+        request = GraphSave(expected_version_id=first.id, graph=graph_data())
+        saved = self.editing.save(first.document_id, request, "save")
+        self.assertEqual(self.editing.save(first.document_id, request, "save"), saved)
+        with self.assertRaises(ApiError) as raised:
+            self.editing.save(first.document_id, request, "another-save")
+        self.assertEqual(
+            (raised.exception.status, raised.exception.code), (409, "version_conflict")
+        )
+        self.assertEqual(
+            raised.exception.details, [{"current_version_id": str(saved.id)}]
+        )
+
+    def test_backend_validates_graph_topology_and_bounds(self):
+        from backend.workspace_graph import EditorGraph
+
+        def rewire(data):
+            data["edges"][0]["from"]["port_id"] = "in"
+
+        def change_instrument(data):
+            data["edges"][1]["to"] = {"node_id": "pump", "port_id": "attachment"}
+
+        def duplicate_id(data):
+            data["edges"][0]["id"] = "col"
+
+        def leave_canvas(data):
+            data["nodes"][1]["x"] = 950
+
+        def distort_circle(data):
+            data["nodes"][1]["width"] = 61
+
+        for mutation in (
+            rewire,
+            change_instrument,
+            duplicate_id,
+            leave_canvas,
+            distort_circle,
+        ):
+            with self.subTest(mutation=mutation.__name__):
+                data = graph_data()
+                mutation(data)
+                with self.assertRaises(ValidationError):
+                    EditorGraph.model_validate(data)
+
+    def test_generated_and_native_descendants_remain_editable_after_manual_changes(
+        self,
+    ):
+        from backend.contracts import Intent
+        from backend.generation import make_generation_scene
+        from backend.svg import export_svg, observe_svg
+        from backend.workspace_graph import GraphSave
+
+        artifact_id = uuid4()
+        intent = Intent(
+            id=uuid4(),
+            source="demo_parser",
+            text="Колонна и насос",
+            objects=[{"id": "col", "kind": "column", "tag": "K-101"}],
+            links=[],
+        )
+        source_bytes = export_svg(make_generation_scene(intent, artifact_id))
+        with self.store.stage(source_bytes, "image/svg+xml") as (staging, source):
+            scene = observe_svg(source, artifact_id)
+            first, serialized = self.store.version_record(
+                id=uuid4(),
+                document_id=uuid4(),
+                parent_id=None,
+                origin="generated",
+                media="image/svg+xml",
+                artifact_id=artifact_id,
+                source=source,
+                scene=scene,
+            )
+            with self.store.write() as (db, published):
+                self.store.publish(
+                    db,
+                    published,
+                    staging,
+                    first,
+                    serialized,
+                    project_id=self.project.id,
+                    name="Генерация",
+                )
+        graph = self.editing.get(first.id)
+        self.assertGreater(len(graph.nodes), 0)
+        node_id = graph.nodes[0].id
+        changed = WorkspaceEditing(self.store).manual(
+            first.document_id,
+            ManualInput(
+                expected_version_id=first.id,
+                operations=[
+                    {"target_id": node_id, "field": "fill", "value": "muted_blue"}
+                ],
+            ),
+            "manual",
+        )
+        saved = self.editing.save(
+            first.document_id,
+            GraphSave(
+                expected_version_id=changed.id,
+                graph=self.editing.get(changed.id),
+            ),
+            "graph",
+        )
+        self.assertEqual(self.store.scene(saved).nodes[0].fill, "#dbeafe")
+
+        native = self.editing.create(self.project.id, self.create, "create-native")
+        saved = self.editing.save(
+            native.document_id,
+            GraphSave(expected_version_id=native.id, graph=graph_data()),
+            "layout",
+        )
+        moved = WorkspaceEditing(self.store).manual(
+            native.document_id,
+            ManualInput(
+                expected_version_id=saved.id,
+                operations=[
+                    {"target_id": "col", "field": "body_position", "value": [100, 100]}
+                ],
+            ),
+            "move",
+        )
+        self.assertEqual(self.editing.get(moved.id).edges[0].source.port_id, "out")
+        self.assertEqual(self.store.scene(moved).edges[0].points[0], (150, 175))
+
+    def test_uploaded_svg_is_unsupported_even_after_low_level_edit(self):
+        chat = self.commands.create_chat(
+            self.project.id, ChatInput(title="Исходник"), "chat"
+        )
+        upload = self.commands.upload(
+            chat.id, DEMO.read_bytes(), "image/svg+xml", "input.svg", None, "upload"
+        )
+        node_id = self.store.scene(upload.version).nodes[0].id
+        changed = WorkspaceEditing(self.store).manual(
+            upload.document.id,
+            ManualInput(
+                expected_version_id=upload.version.id,
+                operations=[
+                    {"target_id": node_id, "field": "fill", "value": "muted_blue"}
+                ],
+            ),
+            "manual",
+        )
+        for version in (upload.version, changed):
+            with (
+                self.subTest(origin=version.origin),
+                self.assertRaises(ApiError) as raised,
+            ):
+                self.editing.get(version.id)
+            self.assertEqual(
+                (raised.exception.status, raised.exception.code),
+                (409, "editor_unsupported"),
+            )

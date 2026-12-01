@@ -33,13 +33,16 @@ GEOMETRY = {
     "rect": ("x", "y", "width", "height"),
     "circle": ("cx", "cy", "r"),
     "line": ("x1", "y1", "x2", "y2"),
+    "polyline": (),
     "text": ("x", "y"),
 }
+EDGE_ATTRIBUTES = STYLE | {"id", "data-role", "data-from", "data-to", "data-direction"}
 ATTRIBUTES = {
     "g": INHERITED_STYLE | {"id"},
     "rect": STYLE | {"id", "data-role"},
     "circle": STYLE | {"id", "data-role"},
-    "line": STYLE | {"id", "data-role", "data-from", "data-to", "data-direction"},
+    "line": EDGE_ATTRIBUTES,
+    "polyline": EDGE_ATTRIBUTES | {"points"},
     "text": INHERITED_STYLE | {"id", "data-for", "data-role"},
 }
 IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
@@ -202,7 +205,18 @@ def coordinates(**values: float) -> dict[str, str]:
     return {key: str(value) for key, value in values.items()}
 
 
-def export_svg(scene: Scene) -> bytes:
+def orthogonal_route(start: Point, end: Point) -> tuple[Point, ...]:
+    if start[0] == end[0] or start[1] == end[1]:
+        return start, end
+    middle_x = (start[0] + end[0]) / 2
+    return tuple(dict.fromkeys((start, (middle_x, start[1]), (middle_x, end[1]), end)))
+
+
+def serialize_route(points: tuple[Point, ...]) -> str:
+    return " ".join(f"{x},{y}" for x, y in points)
+
+
+def export_svg(scene: Scene, *, orthogonal_edges: bool = False) -> bytes:
     root = ET.Element(f"{NS}svg", viewBox=" ".join(map(str, scene.viewport)))
     if scene.scope.frame_complete:
         root.set("data-frame-complete", "true")
@@ -211,9 +225,14 @@ def export_svg(scene: Scene) -> bytes:
             raise ValueError("У генерируемой связи должны быть оба конца")
         (x1, y1), (x2, y2) = edge.points
         flow = edge.kind == "process_flow"
+        geometry = (
+            {"points": serialize_route(orthogonal_route(*edge.points)), "fill": "none"}
+            if orthogonal_edges
+            else coordinates(x1=x1, y1=y1, x2=x2, y2=y2)
+        )
         ET.SubElement(
             root,
-            f"{NS}line",
+            f"{NS}polyline" if orthogonal_edges else f"{NS}line",
             {
                 "id": edge.id,
                 "data-role": "process-flow" if flow else "attachment",
@@ -222,7 +241,7 @@ def export_svg(scene: Scene) -> bytes:
                 "stroke": "#253046",
                 "stroke-width": "2",
                 **({"data-direction": edge.direction} if flow else {}),
-                **coordinates(x1=x1, y1=y1, x2=x2, y2=y2),
+                **geometry,
             },
         )
     for node in scene.nodes:
@@ -240,12 +259,13 @@ def export_svg(scene: Scene) -> bytes:
             {
                 "id": node.id,
                 "data-role": template.role,
-                "fill": template.fill,
+                "fill": node.fill or template.fill,
                 "stroke": "#253046",
                 "stroke-width": "2",
                 **geometry,
             },
         )
+        label_x, label_y = node.label_position or (cx, cy)
         ET.SubElement(
             root,
             f"{NS}text",
@@ -256,7 +276,7 @@ def export_svg(scene: Scene) -> bytes:
                 "font-family": "sans-serif",
                 "font-size": "12",
                 "fill": "#253046",
-                **coordinates(x=cx, y=cy),
+                **coordinates(x=label_x, y=label_y),
             },
         ).text = node.tag_raw
     ET.indent(root)
@@ -308,7 +328,7 @@ def validate_element(element: ET.Element) -> tuple[str, tuple[float, ...]]:
         or (name != "g" and len(element))
     ):
         raise unsupported(
-            "Поддерживаются группы g и примитивы rect, circle, line, text"
+            "Поддерживаются группы g и примитивы rect, circle, line, polyline, text"
         )
     attributes = element.attrib
     if set(attributes).difference(ATTRIBUTES[name], GEOMETRY[name], {"transform"}):
@@ -361,6 +381,15 @@ def validate_element(element: ET.Element) -> tuple[str, tuple[float, ...]]:
         raise unsupported("Недопустимое направление линии SVG")
     if not all(key in attributes for key in GEOMETRY[name]):
         raise unsupported("В примитиве отсутствуют обязательные координаты или размеры")
+    if name == "polyline":
+        if attributes.get("fill") != "none" or attributes.get("data-role") not in {
+            "attachment", "process-flow",
+        }:
+            raise unsupported("Ломаная должна обозначать связь и не иметь заливки")
+        points = SEPARATOR.split(attributes.get("points", "").strip())
+        if not 4 <= len(points) <= 128 or len(points) % 2:
+            raise unsupported("Ожидалось от двух до 64 пар координат ломаной")
+        return name, tuple(map(number, points))
     values = tuple(number(attributes[key]) for key in GEOMETRY[name])
     for key in ("width", "height", "r"):
         if key in attributes:
@@ -493,10 +522,12 @@ def iter_primitives(root: ET.Element):
 def read_edge(
     identifier: str,
     attrs: dict[str, str],
-    points: tuple[Point, Point],
+    route: tuple[Point, ...],
     nodes: dict[str, Node],
     artifact_id: UUID,
 ) -> Edge:
+    points = route[0], route[-1]
+    link_evidence = [evidence(artifact_id, identifier, point_bounds(route))]
     source_node = nodes.get(attrs.get("data-from"))
     target_node = nodes.get(attrs.get("data-to"))
     if attrs["data-role"] == "process-flow":
@@ -507,7 +538,7 @@ def read_edge(
             to=endpoint(target_node, "in", points[1]),
             direction=attrs.get("data-direction", "forward"),
             points=points,
-            evidence=[evidence(artifact_id, identifier, line_bounds(points))],
+            evidence=link_evidence,
         )
 
     if source_node and source_node.kind not in {"column", "vessel", "pump"}:
@@ -535,7 +566,7 @@ def read_edge(
         source=forward[0],
         to=forward[1],
         points=points,
-        evidence=[evidence(artifact_id, identifier, line_bounds(points))],
+        evidence=link_evidence,
     )
 
 
@@ -595,17 +626,19 @@ def observe_svg(data: bytes, artifact_id: UUID) -> Scene:
                 if target in labels or len(tag) > 200:
                     raise unsupported("Ожидается одна короткая подпись на объект")
                 labels[target] = (tag, identifier, attrs.get("font-family"), anchor)
-        elif name == "line" and "data-role" in attrs:
+        elif name in {"line", "polyline"} and "data-role" in attrs:
             if (
                 attrs["data-role"] not in {"attachment", "process-flow"}
                 or identifier is None
             ):
                 raise unsupported("Ожидалась линия привязки или потока с ID")
             if visible({"stroke": attrs.get("stroke", "none")}, default_fill="none"):
-                x1, y1, x2, y2 = values
-                points = transformed((x1, y1), matrix), transformed((x2, y2), matrix)
-                if points[0] != points[1]:
-                    links.append((identifier, attrs, points))
+                route = tuple(
+                    transformed((x, y), matrix)
+                    for x, y in zip(values[::2], values[1::2], strict=True)
+                )
+                if route[0] != route[-1]:
+                    links.append((identifier, attrs, route))
 
     for node_id, (tag, label_id, font, anchor) in labels.items():
         if node := nodes.get(node_id):
@@ -623,8 +656,8 @@ def observe_svg(data: bytes, artifact_id: UUID) -> Scene:
         scope=Scope(frame_complete=root.get("data-frame-complete") == "true"),
         nodes=list(nodes.values()),
         edges=[
-            read_edge(identifier, attrs, points, nodes, artifact_id)
-            for identifier, attrs, points in links
+            read_edge(identifier, attrs, route, nodes, artifact_id)
+            for identifier, attrs, route in links
         ],
         navigation_main=navigation_main,
     )

@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
+import { chromium } from "playwright";
+
+const baseURL = process.env.CASE8_FRONT_URL || "http://127.0.0.1:5180";
+const output = process.env.CASE8_VISUAL_DIR;
+const updateVisual = process.env.CASE8_VISUAL_UPDATE === "1";
+const browser = await chromium.launch({ executablePath: process.env.CASE8_CHROME || undefined });
+const page = await browser.newPage({ baseURL, acceptDownloads: true, viewport: { width: 1440, height: 900 } });
+page.setDefaultTimeout(12_000);
+
+const errors = [];
+page.on("pageerror", (error) => errors.push(error.message));
+const button = (name) => page.getByRole("button", { name, exact: true });
+const nav = page.getByRole("navigation", { name: "Разделы приложения" });
+const editor = page.getByRole("region", { name: "Холст схемы" });
+const assistant = page.getByRole("complementary", { name: "Ассистент" });
+const testRun = Date.now();
+const projectName = `Проект проверки ${testRun}`;
+
+async function submit(text, kind) {
+  const pending = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/commands"));
+  await assistant.getByRole("textbox", { name: "Запрос ассистенту" }).fill(text);
+  await assistant.getByRole("button", { name: "Отправить", exact: true }).click();
+  const response = await pending;
+  assert.equal(response.status(), 202, await response.text());
+  const accepted = await response.json();
+  assert.equal(accepted.kind, kind);
+  if (!accepted.job_id) return accepted;
+  const finished = await page.waitForResponse(async (result) => {
+    if (!result.ok() || !result.url().endsWith(`/jobs/${accepted.job_id}`)) return false;
+    return ["completed", "partial", "needs_input", "failed"].includes((await result.json()).status);
+  });
+  const job = await finished.json();
+  assert.notEqual(job.status, "failed", JSON.stringify(job.error));
+  return job;
+}
+
+async function create(label, name) {
+  await page.getByLabel(label, { exact: true }).fill(name);
+  await button("Создать").click();
+}
+
+async function upload(file, provenance) {
+  const pending = page.waitForEvent("filechooser");
+  await assistant.getByRole("button", { name: "Прикрепить файл", exact: true }).click();
+  await (await pending).setFiles(file);
+  await page.getByLabel("Происхождение файла", { exact: true }).selectOption({ label: provenance });
+  const uploaded = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/uploads"));
+  await button("Загрузить").click();
+  assert.equal((await uploaded).status(), 201);
+  await page.getByRole("img", { name: basename(file), exact: true }).waitFor();
+  await assistant.getByRole("button", { name: "Отправить", exact: true }).waitFor();
+}
+
+async function save() {
+  const pending = page.waitForResponse((response) => response.request().method() === "POST" && /\/documents\/[^/]+\/editor$/.test(response.url()));
+  await button("Сохранить версию").click();
+  const response = await pending;
+  assert.equal(response.status(), 201, await response.text());
+  const saved = await response.json();
+  await page.waitForFunction(() => Array.from(document.querySelectorAll("button")).some((button) => button.textContent.includes("Сохранить версию") && button.disabled));
+  return saved;
+}
+
+try {
+  await page.goto("/");
+  await button("Создать проект").click();
+  await create("Название проекта", projectName);
+  await button("Создать чат").click();
+  await create("Название чата", "Инженерный диалог");
+  await button("Новая папка").click();
+  await create("Название папки", "Аппараты");
+  await page.locator(".project-folder").filter({ hasText: "Аппараты" }).waitFor();
+  await button("Новая папка").click();
+  await page.getByLabel("Родительская папка").selectOption({ label: "Аппараты" });
+  await create("Название папки", "Схемы участка");
+  await page.locator(".project-folder .project-folder").filter({ hasText: "Схемы участка" }).waitFor();
+  const created = page.waitForResponse((response) => response.request().method() === "POST" && /\/projects\/[^/]+\/editor$/.test(response.url()));
+  await button("Новый лист").click();
+  await create("Название листа", "Редактируемый лист");
+  const original = await (await created).json();
+  await editor.waitFor();
+  const divider = page.getByRole("separator", { name: "Ширина проводника" });
+  const treeWidth = Number(await divider.getAttribute("aria-valuenow"));
+  await divider.press("ArrowRight");
+  assert.equal(Number(await divider.getAttribute("aria-valuenow")), treeWidth + 12);
+
+  await button("Быстрая библиотека УГО").click();
+  const catalog = page.getByRole("region", { name: "Быстрая библиотека УГО" });
+  await catalog.getByRole("button", { name: "Колонна", exact: true }).click();
+  await catalog.getByRole("button", { name: "Вставить на лист", exact: true }).click();
+  await catalog.getByRole("button", { name: "Индикатор уровня", exact: true }).click();
+  await catalog.getByRole("button", { name: "Вставить на лист", exact: true }).click();
+  await catalog.getByLabel("Положение библиотеки").selectOption("left");
+  await catalog.getByRole("button", { name: "Свернуть", exact: true }).click();
+  await catalog.getByRole("button", { name: "Закрыть библиотеку", exact: true }).click();
+  assert.equal(await editor.locator("[data-node-id]").count(), 2);
+
+  await button("Показать весь лист").click();
+  await button("Соединить порты").click();
+  await editor.getByRole("button", { name: /K-1 · Отбор уровня/ }).click({ force: true });
+  await editor.getByRole("button", { name: /LT-1 · Сигнал/ }).click({ force: true });
+  await editor.locator("[data-edge-id]").waitFor();
+  const edge = editor.locator(".object-canvas-edge polyline").first();
+  const before = await edge.getAttribute("points");
+  await button("Выбрать объект").click();
+  const node = await editor.locator('[data-node-id][data-kind="column"]').boundingBox();
+  assert.ok(node);
+  await page.mouse.move(node.x + node.width / 2, node.y + node.height * 0.6);
+  await page.mouse.down();
+  await page.mouse.move(node.x + node.width / 2 - 80, node.y + node.height * 0.6 - 38, { steps: 8 });
+  await page.mouse.up();
+  const after = await edge.getAttribute("points");
+  assert.notEqual(after, before);
+  await button("Отменить действие").click();
+  assert.equal(await edge.getAttribute("points"), before);
+  await button("Повторить действие").click();
+  assert.equal(await edge.getAttribute("points"), after);
+
+  const saved = await save();
+  assert.equal(saved.parent_id, original.id);
+  const graphUrl = `/api/v1/versions/${saved.id}/editor`;
+  const graph = await (await page.request.get(graphUrl)).json();
+  assert.equal(graph.nodes.length, 2);
+  assert.equal(graph.edges.length, 1);
+  const source = await (await page.request.get(saved.source_artifact.href)).text();
+  assert.match(source, /<polyline[^>]*data-role="attachment"/);
+  const initial = await (await page.request.get(original.source_artifact.href)).text();
+  assert.doesNotMatch(initial, /level-indicator/);
+  console.log("Холст: вставка УГО, перенос, ортогональная связь, undo/redo и сохранённый SVG.");
+
+  await page.reload();
+  await editor.waitFor();
+  await editor.locator("[data-edge-id]").waitFor();
+  assert.equal(await editor.locator("[data-edge-id]").count(), 1);
+  assert.equal(Number(await divider.getAttribute("aria-valuenow")), treeWidth + 12);
+  await divider.press("ArrowLeft");
+  await button("Быстрая библиотека УГО").click();
+  assert.equal(await catalog.getByLabel("Положение библиотеки").inputValue(), "left");
+  await catalog.getByRole("button", { name: "Развернуть", exact: true }).waitFor();
+  await catalog.getByRole("button", { name: "Закрыть библиотеку", exact: true }).click();
+
+  await upload(resolve("../fixtures/demo-1/column-100x40.svg"), "Учебный файл");
+  await page.getByText("Просмотр и аудит сохранённой схемы", { exact: true }).waitFor();
+  const job = await submit("Проверь схему и предложи исправления", "audit");
+  const patchId = job.result_refs.find((ref) => ref.kind === "patch").id;
+  await assistant.getByRole("button", { name: "Предпросмотр", exact: true }).click();
+  assert.match(await page.locator(".viewer-image").getAttribute("src"), /\/patches\/.*\/preview/);
+  await assistant.getByRole("button", { name: "Применить", exact: true }).click();
+  await assistant.getByText("Правка применена", { exact: true }).waitFor();
+  await assistant.getByRole("button", { name: "Отменить правку", exact: true }).click();
+  await assistant.getByText("Правка отменена", { exact: true }).waitFor();
+  const patch = await (await page.request.get(`/api/v1/patches/${patchId}`)).json();
+  assert.equal(patch.status, "undone");
+  const secondAudit = await submit("Проверь лист после отмены", "audit");
+  const rejectedId = secondAudit.result_refs.find((ref) => ref.kind === "patch").id;
+  await assistant.getByRole("button", { name: "Отклонить", exact: true }).click();
+  await assistant.getByText("Правка отклонена", { exact: true }).waitFor();
+  assert.equal((await (await page.request.get(`/api/v1/patches/${rejectedId}`)).json()).status, "rejected");
+
+  const explanation = "Почему есть замечание по корпусу?";
+  await submit(explanation, "reply");
+  await assistant.getByText(explanation, { exact: true }).waitFor();
+  await nav.getByRole("button", { name: "Диалоги", exact: true }).click();
+  await assistant.getByText(explanation, { exact: true }).waitFor();
+  assert.equal(await assistant.getByRole("textbox", { name: "Запрос ассистенту" }).count(), 1);
+  console.log("Диалог: аудит, предпросмотр, подтверждение, откат, отклонение и общее сообщение в двух поверхностях.");
+
+  if (process.env.CASE8_ORIGINAL_PNG) {
+    await nav.getByRole("button", { name: "Проекты", exact: true }).click();
+    await upload(process.env.CASE8_ORIGINAL_PNG, "Исходный PNG");
+    const png = await submit("Проверь схему", "audit");
+    const reportId = png.result_refs.find((ref) => ref.kind === "report").id;
+    const report = await (await page.request.get(`/api/v1/reports/${reportId}`)).json();
+    assert.equal(report.verdict, "incomplete");
+    assert.ok(report.findings.some((finding) => finding.rule_id === "demo.raster.ocr_text"));
+    console.log("Исходный PNG: частичный отчёт и OCR через новый диалог.");
+  }
+
+  if (output) {
+    await mkdir(output, { recursive: true });
+    for (const [theme, label] of [["light", "Светлая"], ["dark", "Тёмная"]]) {
+      await nav.getByRole("button", { name: "Настройки", exact: true }).click();
+      await button(label).click();
+      await nav.getByRole("button", { name: "Проекты", exact: true }).click();
+      await page.locator(".workspace-sidebar").getByRole("button", { name: "Редактируемый лист", exact: true }).click();
+      await editor.waitFor();
+      await page.addStyleTag({ content: ".workspace-context > span:nth-child(3), .sheet-heading > div:first-child > p, .conversation-thread time { visibility:hidden } select[aria-label='Проект'] { color:transparent }" });
+      for (const [width, height] of [[1280, 720], [1440, 900], [1920, 1080]]) {
+        await page.setViewportSize({ width, height });
+        await button("Показать весь лист").click();
+        assert.equal(await page.locator("html").evaluate((root) => root.scrollWidth), width);
+        const [tree, canvas, panel] = await Promise.all([page.locator(".workspace-sidebar").boundingBox(), page.locator(".workspace-main").boundingBox(), assistant.boundingBox()]);
+        assert.ok(tree.x + tree.width <= canvas.x && canvas.x + canvas.width <= panel.x);
+        const path = join(output, `editor-${theme}-${width}x${height}.png`);
+        const capture = await page.screenshot({ animations: "disabled", caret: "hide" });
+        if (updateVisual) await writeFile(path, capture);
+        else assert.ok(capture.equals(await readFile(path)), `Снимок изменился: ${path}`);
+      }
+    }
+    console.log(`${updateVisual ? "Сохранены снимки" : "Сравнены снимки"} обеих тем на трёх размерах окна.`);
+  }
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+}

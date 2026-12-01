@@ -11,6 +11,7 @@ if os.name == "nt":
 else:
     import fcntl
 
+from .archive_context import load_archive_context
 from .contracts import AuditReport, ErrorResponse, Intent, SourceRef, Version
 from .errors import ApiError
 from .workspace_commands import (
@@ -59,6 +60,7 @@ class WorkspaceWorker:
         self.store = store
         self.settings = settings
         self.source = source
+        self.archive, self.archive_hashes = load_archive_context()
         self.stopping = Event()
         self.wake = Event()
         self.thread = Thread(target=self.loop, name="case8-jobs", daemon=True)
@@ -300,8 +302,9 @@ class WorkspaceWorker:
             version = ensure_project_version(
                 db, payload.audit.version_id, job.project_id
             )
-            synthetic = not is_real_png(db, version.id)
             media = version.source_artifact.media_type
+            archived = media == "image/png" and version.source_artifact.sha256 in self.archive_hashes
+            synthetic = not archived and not is_real_png(db, version.id)
             require_upload_attestation(
                 synthetic, media, allow_real_png=self.settings.real_png_allowed
             )
@@ -310,6 +313,10 @@ class WorkspaceWorker:
                 if payload.audit.intent_ref
                 else None
             )
+            original = version
+            if intent is not None and media == "image/svg+xml":
+                while original.parent_id is not None:
+                    original = require(db, "versions", original.parent_id, Version)
         source = self.store.source(version)
         scene = observe(
             source,
@@ -324,7 +331,12 @@ class WorkspaceWorker:
         unchecked = None
         if media == "image/svg+xml":
             report = build_report(
-                observed_version, scene, intent, self.source, mode="manual"
+                observed_version,
+                scene,
+                intent,
+                self.source,
+                mode="manual",
+                match_imported_tags=original.origin == "upload",
             )
         else:
             from .raster import build_raster_report
@@ -410,6 +422,10 @@ class WorkspaceWorker:
             text = "Схема создана. Откройте отчёт первого экспорта."
         else:
             text = "Проверка завершена."
+        if job.kind == "audit" and report and (screen := self.archive.get(report.source_sha256)):
+            text = f"{text}\n{screen.description()}"
+            if report.verdict == "incomplete":
+                text += "\nПо изображению получены частичные наблюдения. Соответствие нормам в целом не установлено."
         chat = require(db, "chats", job.chat_id, Chat)
         transition(
             db,

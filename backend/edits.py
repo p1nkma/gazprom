@@ -18,7 +18,9 @@ from .svg import (
     number,
     observe_svg,
     on_canvas,
+    orthogonal_route,
     parse_root,
+    serialize_route,
     shape_bounds,
     validate_element,
     visible,
@@ -153,7 +155,7 @@ class EditableSvg:
         for element in self.root:
             if element_id := element.get("id"):
                 self.elements[element_id] = element
-            if element.tag == f"{NS}line" and element.get("data-role") in LINE_ROLES:
+            if element.tag in {f"{NS}line", f"{NS}polyline"} and element.get("data-role") in LINE_ROLES:
                 self.lines.append(element)
             if element.tag == f"{NS}text" and (target := element.get("data-for")):
                 self.labels[target].append(element)
@@ -241,6 +243,24 @@ class EditableSvg:
             edge = self.edges.get(line_id)
             if edge is None:
                 raise unsupported_edit(f"Не найдена видимая линия {line_id}")
+            if element.tag == f"{NS}polyline":
+                points = []
+                for target_id, (endpoint, point) in zip(
+                    target_ids, endpoint_pairs(edge), strict=True
+                ):
+                    if target_id in touched:
+                        if endpoint is None or endpoint.node_id != target_id:
+                            raise unsupported_edit(
+                                f"Не удалось сопоставить конец линии {line_id} с портом"
+                            )
+                        point = next(
+                            port.point for port in bodies[target_id].ports
+                            if port.id == endpoint.port_id
+                        )
+                    points.append(point)
+                element.set("points", serialize_route(orthogonal_route(*points)))
+                updated.add(line_id)
+                continue
             end_keys = {
                 (number(element.attrib[x]), number(element.attrib[y])): (x, y)
                 for x, y in (("x1", "y1"), ("x2", "y2"))

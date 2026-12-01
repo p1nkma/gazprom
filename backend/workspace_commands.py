@@ -368,7 +368,7 @@ class WorkspaceCommands:
                 )
 
     def start_generation(
-        self, chat_id: UUID, body: GenerationInput, key: str
+        self, chat_id: UUID, body: GenerationInput, key: str, *, assistant_fingerprint: str | None = None
     ) -> JobAccepted:
         if self.cloud_mode and not body.synthetic:
             raise ApiError(
@@ -380,9 +380,9 @@ class WorkspaceCommands:
             chat = require(db, "chats", chat_id, Chat)
             return idempotent(
                 db,
-                f"{chat.project_id}:generate:{chat_id}",
+                f"{chat.project_id}:{'generate' if assistant_fingerprint is None else 'commands'}:{chat_id}",
                 key,
-                encode(body),
+                encode(body) if assistant_fingerprint is None else assistant_fingerprint,
                 JobAccepted,
                 lambda: enqueue(
                     db,
@@ -394,7 +394,9 @@ class WorkspaceCommands:
                 ),
             )
 
-    def start_audit(self, chat_id: UUID, body: AuditInput, key: str) -> JobAccepted:
+    def start_audit(
+        self, chat_id: UUID, body: AuditInput, key: str, *, assistant_fingerprint: str | None = None
+    ) -> JobAccepted:
         if self.cloud_mode and body.context and not body.synthetic:
             raise ApiError(
                 400,
@@ -438,9 +440,9 @@ class WorkspaceCommands:
 
             return idempotent(
                 db,
-                f"{chat.project_id}:audit:{chat_id}",
+                f"{chat.project_id}:{'audit' if assistant_fingerprint is None else 'commands'}:{chat_id}",
                 key,
-                encode(body),
+                encode(body) if assistant_fingerprint is None else assistant_fingerprint,
                 JobAccepted,
                 start,
             )

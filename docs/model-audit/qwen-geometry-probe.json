@@ -1,0 +1,90 @@
+{
+  "model_requested": "qwen/qwen3.8-flash",
+  "fixture_origin": "Fully synthetic, generated from drawing primitives without using archival pixels or identifiers.",
+  "prompt": "На учебном экране HMI найди вертикальный корпус колонны. Измеряем видимый серый корпус целиком со скруглёнными днищами. Исключи наружные линии, стрелки и блоки показаний. Верни JSON со строкой tag и bbox в пикселях исходного изображения в формате [x_min, y_min, x_max_exclusive, y_max_exclusive], начало слева сверху. Если границы не определить, верни null вместо bbox. Размер изображения 480 × 460.",
+  "min_ratio": 3,
+  "cases": [
+    {
+      "case": "control",
+      "tag_expected": "K-901",
+      "expected_bbox_xyxy": [
+        176,
+        61,
+        260,
+        351
+      ],
+      "image_size": [
+        480,
+        460
+      ],
+      "reference_ratio": 3.4523809523809526,
+      "http": 200,
+      "request_id": "gen_2239101490585800705",
+      "model": "qwen/qwen3.8-flash",
+      "cost_rub": 0.00925045,
+      "observation": {
+        "tag": "vertical column body",
+        "bbox": [
+          162,
+          59,
+          260,
+          352
+        ]
+      },
+      "bbox_iou": 0.848,
+      "model_bbox_ratio": 2.99,
+      "tag_matches": false,
+      "measured_body_bbox_xyxy": [
+        176,
+        61,
+        260,
+        351
+      ],
+      "exact_reference_match": true,
+      "measured_ratio": 3.452,
+      "audit_ratio_status": "pass",
+      "seconds": 5.98
+    },
+    {
+      "case": "defect",
+      "tag_expected": "K-902",
+      "expected_bbox_xyxy": [
+        149,
+        103,
+        243,
+        329
+      ],
+      "image_size": [
+        480,
+        460
+      ],
+      "reference_ratio": 2.404255319148936,
+      "http": 200,
+      "request_id": "gen_2239101486097108993",
+      "model": "qwen/qwen3.8-flash",
+      "cost_rub": 0.00919494,
+      "observation": {
+        "tag": "column",
+        "bbox": [
+          149,
+          103,
+          247,
+          335
+        ]
+      },
+      "bbox_iou": 0.934,
+      "model_bbox_ratio": 2.367,
+      "tag_matches": false,
+      "measured_body_bbox_xyxy": [
+        149,
+        103,
+        243,
+        329
+      ],
+      "exact_reference_match": true,
+      "measured_ratio": 2.404,
+      "audit_ratio_status": "violation",
+      "seconds": 4.97
+    }
+  ]
+}

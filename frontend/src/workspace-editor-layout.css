@@ -1,0 +1,49 @@
+.editor-shell .workspace-layout {
+  grid-template-columns: var(--tree-width) 5px minmax(0, 1fr) 5px var(--assistant-width);
+}
+.editor-shell .workspace-layout.dialog-layout { grid-template-columns: var(--tree-width) minmax(0, 1fr); }
+.editor-divider { position: relative; cursor: col-resize; touch-action: none; background: var(--paper); }
+.editor-divider:hover, .editor-divider:focus-visible { background: var(--accent-quiet); outline-offset: -1px; }
+.editor-shell .workspace-sidebar { border-right: 0; }
+.editor-shell .workspace-inspector { border-left: 1px solid var(--line); }
+.editor-shell .workspace-viewer { position: relative; }
+.editor-shell .sheet-heading { min-height: 48px; }
+.editor-shell .workspace-header { min-height: 52px; }
+.editor-shell .workspace-shell { background: var(--paper); }
+.editor-shell .workspace-layout[hidden] { display: none; }
+.editor-chat-toolbar { display: flex; padding: 8px; align-items: center; gap: 8px; background: var(--white); border-bottom: 1px solid var(--line); }
+.editor-chat-toolbar select { flex: 1; padding-block: 4px; }
+.editor-chat-toolbar .button-icon { min-height: 30px; border: 1px solid var(--line); }
+.dialog-layout .editor-chat-toolbar { display: none; }
+.assistant-placeholder { padding: 16px; }
+.viewer-mode { padding: 4px 12px; color: var(--muted); font-size: 12px; background: var(--paper); }
+.sheet-details-dialog { width: min(760px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); color: var(--ink); }
+.sheet-details-dialog::backdrop { background: rgb(38 41 37 / 54%); }
+.sheet-details-dialog .report-dialog-toolbar { position: sticky; top: 0; background: var(--paper); z-index: 1; }
+.sheet-details-content, .sheet-details-dialog .version-changes { padding: 16px; }
+.sheet-details-content dl { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px 16px; }
+.sheet-details-content dd { margin: 0; overflow-wrap: anywhere; }
+.editor-shell .workspace-export-menu .button { display: block; width: 100%; text-align: left; border: 0; }
+.editor-library { background: var(--white); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+.editor-library-floating { position: absolute; z-index: 6; width: min(var(--library-width), 94%); max-height: min(68%, 520px); overflow: auto; top: clamp(6px, calc(40px + var(--library-y)), calc(100% - 86px)); left: clamp(6px, calc(24px + var(--library-x)), calc(100% - min(var(--library-width), 94%) - 6px)); box-shadow: 0 7px 20px rgb(38 41 37 / 18%); }
+.editor-library-left, .editor-library-right, .editor-library-above { margin: 8px; max-height: min(38vh, 360px); overflow: auto; }
+.editor-library-right { order: 4; }
+.editor-library-heading { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 4px 8px; flex-wrap: wrap; padding: 8px; background: var(--paper); border-bottom: 1px solid var(--line); }
+.editor-library-heading h2 { font-size: 13px; }
+.editor-library-floating .editor-library-heading h2 { cursor: move; touch-action: none; }
+.editor-library-heading select { padding: 4px; }
+.editor-library-size { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px; font-size: 12px; }
+.editor-library-size input { max-width: 48%; padding: 0; accent-color: var(--accent); }
+.editor-library-left .editor-library-size, .editor-library-right .editor-library-size, .editor-library-above .editor-library-size { display: none; }
+.editor-shell.workspace-fullscreen .workspace-body, .editor-shell.workspace-fullscreen .workspace-layout { grid-template-columns: minmax(0, 1fr); }
+.editor-shell.workspace-fullscreen .workspace-navigation, .editor-shell.workspace-fullscreen .workspace-sidebar, .editor-shell.workspace-fullscreen .workspace-inspector, .editor-shell.workspace-fullscreen .editor-divider { display: none; }
+@media (max-width: 1150px) and (min-width: 876px) {
+  .editor-shell .workspace-layout { grid-template-columns: clamp(175px, 19vw, var(--tree-width)) 4px minmax(0, 1fr) 4px clamp(270px, 28vw, var(--assistant-width)); }
+  .editor-shell .workspace-layout.dialog-layout { grid-template-columns: min(24vw, var(--tree-width)) minmax(0, 1fr); }
+}
+@media (max-width: 875px) {
+  .editor-shell .workspace-layout, .editor-shell .workspace-layout.dialog-layout { grid-template-columns: minmax(0,1fr); }
+  .editor-divider { display: none; }
+  .editor-shell.workspace-fullscreen .workspace-layout { grid-template-areas: "main"; }
+  .editor-shell.workspace-fullscreen .workspace-viewer { height: calc(100dvh - 150px); }
+}

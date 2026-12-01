@@ -47,7 +47,7 @@ def safe_href(href: str | None) -> str | None:
 def render_source(source: SourceRef) -> str:
     title = escape(source.document)
     if href := safe_href(source.href):
-        title = f'<a href="{escape(href, quote=True)}">{title}</a>'
+        title = f'<a href="{escape(href, quote=True)}" target="_blank" rel="noopener noreferrer">{title}</a>'
     if source.page is not None:
         title += f", стр. {source.page}"
     if source.clause:
@@ -109,7 +109,12 @@ def render_report(report: AuditReport) -> str:
     intent = (
         f"<dt>Задание</dt><dd><code>{report.intent_id}</code>, редакция {report.intent_revision}</dd>"
         if report.intent_id
-        else ""
+        else "<dt>Охват</dt><dd>Применимые правила профиля</dd>"
+    )
+    verdict = (
+        "Правила профиля пройдены"
+        if report.verdict == "pass" and report.intent_id is None
+        else VERDICT_LABELS[report.verdict]
     )
     return f"""<!doctype html>
 <html lang="ru">
@@ -119,22 +124,20 @@ def render_report(report: AuditReport) -> str:
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Отчёт об аудите мнемосхемы</title>
 <style>
-body {{ color: #253046; background: #f7f8fa; font: 1rem/1.55 system-ui, sans-serif; margin: 0; }}
+body {{ color: #2f2c27; background: #f9f6f2; font: 1rem/1.55 system-ui, sans-serif; margin: 0; }}
 main {{ max-width: 56rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }}
 h1, h2, h3 {{ line-height: 1.25; }} h2 {{ font-size: 1.25rem; }} h3 {{ font-size: 1rem; }}
-article {{ background: white; border: 1px solid #d9dde5; border-left: .25rem solid #758196; padding: 1rem; margin: 1rem 0; }}
-article[data-status="violation"] {{ border-left-color: #ad301e; }}
-article[data-status="pass"] {{ border-left-color: #267043; }}
-article[data-status="unknown"] {{ border-left-color: #93641f; }}
+article {{ border: 1px solid #ddd7cc; padding: 1rem; margin: 1rem 0; }}
+article[data-status="violation"] h3 {{ color: #9c292d; }}
 article ul {{ padding-left: 1.5rem; }} dl {{ margin: 0; }} dt {{ font-weight: 650; }}
 dd {{ margin: 0 0 .45rem; overflow-wrap: anywhere; }} code {{ font-size: .9em; overflow-wrap: anywhere; }}
 .coverage {{ display: flex; gap: .5rem 1.25rem; flex-wrap: wrap; list-style: none; padding: 0; }}
-a {{ color: #124c98; }} a:focus-visible {{ outline: 2px solid currentColor; outline-offset: .15rem; }}
+a {{ color: #5e664d; }} a:focus-visible {{ outline: 2px solid currentColor; outline-offset: .15rem; }}
 </style>
 </head>
 <body><main>
 <h1>Отчёт об аудите мнемосхемы</h1>
-<p><strong>{VERDICT_LABELS[report.verdict]}</strong></p>
+<p><strong>{verdict}</strong></p>
 <ul class="coverage" aria-label="Покрытие проверок">{totals}</ul>
 <dl><dt>Отчёт</dt><dd><code>{report.id}</code></dd>
 <dt>Версия схемы</dt><dd><code>{report.version_id}</code></dd>{intent}

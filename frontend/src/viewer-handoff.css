@@ -1,0 +1,153 @@
+.diagram-viewer .viewer-toolbar {
+  min-height: 43px;
+  padding: 5px 12px;
+  background: var(--paper);
+}
+
+.diagram-viewer .viewer-controls { gap: 5px; }
+.diagram-viewer .viewer-tool { min-height: 28px; padding: 3px 8px; font-size: 12px; }
+.diagram-viewer .viewer-tool[aria-pressed="true"] { background: var(--surface); }
+
+.viewer-zoom {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+
+.diagram-viewer .viewer-icon-tool {
+  display: inline-grid;
+  place-items: center;
+  min-width: 28px;
+  padding: 0 4px;
+  font-size: 16px;
+}
+
+.diagram-viewer .viewer-zoom .viewer-tool { border-color: transparent; min-height: 26px; }
+.diagram-viewer .viewer-scale { min-width: 39px; padding-inline: 2px; font-size: 12px; }
+
+.viewer-viewport {
+  position: relative;
+  isolation: isolate;
+  flex: 1;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.diagram-viewer .viewer-stage {
+  display: flex;
+  flex-direction: column;
+  padding: 24px;
+  background-color: var(--paper);
+  background-image: radial-gradient(color-mix(in srgb, var(--accent) 23%, transparent) .65px, transparent .85px);
+  background-size: 14px 14px;
+  scrollbar-width: thin;
+}
+
+.diagram-viewer .viewer-stage:focus-visible { outline-offset: -2px; }
+.diagram-viewer .viewer-paper {
+  flex: none;
+  align-self: flex-start;
+  margin: auto;
+  background: transparent;
+  box-shadow: none;
+}
+
+.diagram-viewer .viewer-highlight {
+  border: 1px dashed var(--danger, #d9534f);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--danger, #d9534f) 12%, transparent);
+}
+
+.diagram-viewer .viewer-selection {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.viewer-context-tools {
+  position: absolute;
+  inset: auto auto 12px 12px;
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  z-index: 1;
+}
+
+.viewer-context-tools .viewer-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+
+.viewer-layers {
+  position: absolute;
+  inset: auto auto calc(100% + 6px) 0;
+  display: grid;
+  gap: 6px;
+  padding: 9px 10px;
+  margin: 0;
+  white-space: nowrap;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 4px 12px #2f2c2713;
+}
+
+.viewer-layers label { display: flex; align-items: center; gap: 7px; font-size: 12px; cursor: pointer; }
+.viewer-layers input { margin: 0; accent-color: var(--accent); }
+
+.viewer-viewport .viewer-minimap {
+  position: absolute;
+  inset: auto 12px 12px auto;
+  display: grid;
+  justify-items: center;
+  align-items: center;
+  inline-size: min(178px, 42%);
+  block-size: 88px;
+  min-height: 0;
+  padding: 5px 8px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--paper) 94%, transparent);
+  cursor: crosshair;
+}
+
+.viewer-minimap-map {
+  position: relative;
+  display: block;
+  inline-size: min(160px, 100%, calc(76px * var(--minimap-aspect)));
+  aspect-ratio: var(--minimap-aspect);
+}
+
+.viewer-minimap-map img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  opacity: .63;
+}
+
+.viewer-minimap-frame {
+  position: absolute;
+  border: 1px solid color-mix(in srgb, var(--accent) 80%, transparent);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  pointer-events: none;
+}
+
+@media (max-width: 560px) {
+  .viewer-viewport .viewer-minimap { inset-inline-end: 8px; inline-size: min(122px, 36%); }
+  .viewer-context-tools { inset-inline-start: 8px; gap: 4px; }
+  .viewer-context-tools .viewer-tool { padding-inline: 5px; }
+}
+
+@media (max-height: 640px) {
+  .viewer-viewport .viewer-minimap { block-size: 66px; padding-block: 4px; }
+  .viewer-minimap-map { inline-size: min(160px, 100%, calc(56px * var(--minimap-aspect))); }
+}

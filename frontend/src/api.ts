@@ -1,3 +1,5 @@
+import type { EditorGraph } from "./editorGraph";
+
 export type Bounds = [number, number, number, number];
 export type Point = [number, number];
 
@@ -30,6 +32,9 @@ export interface ProjectDetail extends Project {
   documents: Document[];
   chats: Chat[];
 }
+
+export interface Folder { id: string; parent_id: string | null; name: string; }
+export interface FolderTree { folders: Folder[]; placements: Record<string, string>; }
 
 export interface Ref extends Contract {
   kind: "version" | "report" | "job" | "patch" | "intent";
@@ -81,9 +86,16 @@ export interface Evidence {
   confidence: number | null;
 }
 
+export type SymbolKind = "column" | "vessel" | "pump" | "level_indicator" | "pressure_indicator";
+
+interface SymbolPort {
+  id: string;
+  point: Point;
+}
+
 interface SymbolNode {
   id: string;
-  kind: "column" | "vessel" | "pump" | "level_indicator" | "pressure_indicator";
+  kind: SymbolKind;
   ugo_id: string | null;
   tag_raw: string | null;
   body_bounds: Bounds | null;
@@ -92,7 +104,7 @@ interface SymbolNode {
   label_font_family: string | null;
   label_position: Point | null;
   rendered_bounds: Bounds;
-  ports: { id: string; point: Point }[];
+  ports: SymbolPort[];
   evidence: Evidence[];
 }
 
@@ -128,6 +140,23 @@ export interface SourceRef {
   page: number | null;
   clause: string | null;
   href: string | null;
+}
+
+export interface CatalogEntry extends Contract {
+  ugo_id: string;
+  kind: SymbolKind;
+  element: "rect" | "circle";
+  role: string;
+  bounds: Bounds;
+  fill: string;
+  ports: SymbolPort[];
+  source: SourceRef;
+}
+
+export interface SymbolCatalog extends Contract {
+  profile_id: "demo-1";
+  catalog_version: string;
+  entries: CatalogEntry[];
 }
 
 type Fact = string | number | boolean;
@@ -264,7 +293,7 @@ export interface Patch extends Contract {
   base_version_id: string;
   finding_ids: string[];
   operations: Operation[];
-  status: "proposed" | "stale" | "applied" | "undone";
+  status: "proposed" | "stale" | "applied" | "undone" | "rejected";
   applied_version_id: string | null;
   applied_operation_ids: string[];
 }
@@ -373,8 +402,14 @@ function jobPath(id: string): string {
 
 export const api = {
   settings: () => request<RuntimeSettings>("/settings"),
+  catalog: (signal?: AbortSignal) => request<SymbolCatalog>("/profiles/demo-1/catalog", { signal }),
   projects: () => request<Project[]>("/projects"),
   project: (id: string) => request<ProjectDetail>(`/projects/${segment(id)}`),
+  folders: (id: string) => request<FolderTree>(`/projects/${segment(id)}/folders`),
+  createFolder: (id: string, name: string, parent_id: string | null) =>
+    mutate<Folder>(`/projects/${segment(id)}/folders`, { name, parent_id }),
+  placeDocument: (id: string, folder_id: string | null) =>
+    mutate<{ folder_id: string | null }>(`/documents/${segment(id)}/folder`, { folder_id }),
   createProject: (name: string, key?: string) => mutate<Project>("/projects", { name }, key),
   chats: (projectId: string) => request<Chat[]>(`/projects/${segment(projectId)}/chats`),
   chat: (id: string) => request<ChatDetail>(chatPath(id)),
@@ -388,6 +423,11 @@ export const api = {
     return request<VersionComparison>(`${versionPath(id)}/comparison?${query}`, { signal });
   },
   scene: (id: string) => request<Scene>(`${versionPath(id)}/exports/json`),
+  editorGraph: (id: string) => request<EditorGraph>(`${versionPath(id)}/editor`),
+  createGraph: (projectId: string, name: string) => mutate<Version>(`/projects/${segment(projectId)}/editor`, { name }),
+  saveGraph: (documentId: string, versionId: string, graph: EditorGraph) => mutate<Version>(`/documents/${segment(documentId)}/editor`, {
+    expected_version_id: versionId, graph,
+  }),
   reports: (versionId: string) => request<AuditReport[]>(`${versionPath(versionId)}/reports`),
   report: (id: string) => request<AuditReport>(`/reports/${segment(id)}`),
   jobs: (chatId: string) => request<Job[]>(`${chatPath(chatId)}/jobs`),
@@ -405,6 +445,11 @@ export const api = {
   },
   audit: (chatId: string, input: AuditInput, key?: string) =>
     mutate<JobAccepted>(`${chatPath(chatId)}/audits`, input, key),
+  command: (chatId: string, input: Omit<AuditInput, "version_id" | "context"> & {
+    text: string; version_id?: string; report_id?: string;
+  }, key?: string) => mutate<{ kind: "audit" | "generate" | "reply"; job_id: string | null; message_id: string }>(
+    `${chatPath(chatId)}/commands`, input, key,
+  ),
   generate: (chatId: string, text: string, synthetic = false, key?: string) =>
     mutate<JobAccepted>(`${chatPath(chatId)}/generate`, { text, synthetic }, key),
   answer: (jobId: string, questionId: string, answer: string, synthetic = false, key?: string) =>
@@ -412,6 +457,7 @@ export const api = {
   retry: (jobId: string, key?: string) => mutate<JobAccepted>(`${jobPath(jobId)}/retry`, undefined, key),
   cancel: (jobId: string, key?: string) => mutate<Job>(`${jobPath(jobId)}/cancel`, undefined, key),
   patch: (id: string) => request<Patch>(`/patches/${segment(id)}`),
+  rejectPatch: (id: string, key?: string) => mutate<Patch>(`/patches/${segment(id)}/reject`, undefined, key),
   applyPatch: (id: string, versionId: string, operationIds?: string[], key?: string) =>
     mutate<Version>(`/patches/${segment(id)}/apply`, {
       expected_version_id: versionId,

@@ -1,12 +1,16 @@
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
   type PointerEvent,
   type SyntheticEvent,
 } from 'react'
+import './viewer-handoff.css'
 
 type Point = readonly [x: number, y: number]
 type Bounds = readonly [x: number, y: number, width: number, height: number]
@@ -19,6 +23,8 @@ type DiagramViewerProps = {
   evidence?: Bounds | null
   selection?: DiagramRegion | null
   onSelectRegion?: (region: DiagramRegion | null) => void
+  onOpenProperties?: () => void
+  onOpenCatalog?: () => void
   alt?: string
   subtitle?: string
 }
@@ -28,6 +34,7 @@ type Drag = { pointerId: number; start: Point; end: Point }
 const STAGE_PADDING = 24
 const MIN_ZOOM = 0.05
 const MAX_ZOOM = 8
+const FULL_FRAME: Bounds = [0, 0, 1, 1]
 
 function clamp(value: number, lower: number, upper: number) {
   return Math.max(lower, Math.min(upper, value))
@@ -76,6 +83,32 @@ function overlayStyle(bounds: Bounds, viewport: Bounds, scale: number): CSSPrope
     width: Math.max(1, bounds[2] * scale),
     height: Math.max(1, bounds[3] * scale),
   }
+}
+
+function visibleFrame(stage: HTMLDivElement, paper: HTMLDivElement): Bounds {
+  const stageRect = stage.getBoundingClientRect()
+  const imageRect = paper.getBoundingClientRect()
+  if (!imageRect.width || !imageRect.height) return FULL_FRAME
+
+  const [left, top] = pointInImage(stageRect.left + stage.clientLeft, stageRect.top + stage.clientTop, imageRect, 1, 1)
+  const [right, bottom] = pointInImage(
+    stageRect.left + stage.clientLeft + stage.clientWidth,
+    stageRect.top + stage.clientTop + stage.clientHeight,
+    imageRect,
+    1,
+    1,
+  )
+  return [left, top, right - left, bottom - top]
+}
+
+function ViewerIcon({ name }: { name: 'layers' | 'properties' | 'catalog' }) {
+  const path = {
+    layers: 'm2 6 6-3 6 3-6 3-6-3Zm0 3 6 3 6-3M2 12l6 3 6-3',
+    properties: 'M2 4h3m4 0h5M2 8h7m4 0h1M2 12h1m4 0h7M5 2.5v3m4 1v3m-6 1v3',
+    catalog: 'm2.5 5 5.5-3 5.5 3v6L8 14l-5.5-3V5Zm0 0L8 8l5.5-3M8 8v6',
+  }[name]
+  return <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"
+    strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={path} /></svg>
 }
 
 function insideFrame(bounds: DiagramRegion, width: number, height: number) {
@@ -138,11 +171,16 @@ export function DiagramViewer({
   evidence = null,
   selection = null,
   onSelectRegion,
+  onOpenProperties,
+  onOpenCatalog,
   alt = 'Мнемосхема',
   subtitle,
 }: DiagramViewerProps) {
   const stage = useRef<HTMLDivElement>(null)
   const paper = useRef<HTMLDivElement>(null)
+  const minimap = useRef<HTMLSpanElement>(null)
+  const layerToggle = useRef<HTMLButtonElement>(null)
+  const layerPanelId = useId()
   const drag = useRef<Drag | null>(null)
   const [available, setAvailable] = useState({ width: 0, height: 0 })
   const [image, setImage] = useState<ImageSize | null>(null)
@@ -150,6 +188,10 @@ export function DiagramViewer({
   const [manualZoom, setManualZoom] = useState<number | null>(null)
   const [selecting, setSelecting] = useState(false)
   const [draft, setDraft] = useState<DiagramRegion | null>(null)
+  const [minimapFrame, setMinimapFrame] = useState<Bounds>(FULL_FRAME)
+  const [layersOpen, setLayersOpen] = useState(false)
+  const [showEvidence, setShowEvidence] = useState(true)
+  const [showSelection, setShowSelection] = useState(true)
   const loaded = image !== null && image.source === source && source !== failedSource
   const bounds: Bounds | null = viewport ?? (loaded ? [0, 0, image.width, image.height] : null)
   const width = bounds?.[2] ?? 0
@@ -167,7 +209,9 @@ export function DiagramViewer({
     const element = stage.current
     if (!element) return
     const measure = () => {
-      setAvailable({ width: element.clientWidth, height: element.clientHeight })
+      setAvailable(previous => previous.width === element.clientWidth && previous.height === element.clientHeight
+        ? previous
+        : { width: element.clientWidth, height: element.clientHeight })
     }
     const observer = new ResizeObserver(measure)
     observer.observe(element)
@@ -193,6 +237,45 @@ export function DiagramViewer({
         (evidenceY - originY + evidenceHeight / 2) * scale - container.clientHeight / 2,
     })
   }, [evidenceX, evidenceY, evidenceWidth, evidenceHeight, originX, originY, scale, loaded])
+
+  function measureMinimap() {
+    const container = stage.current
+    const sheet = paper.current
+    if (container && sheet) {
+      const frame = visibleFrame(container, sheet)
+      setMinimapFrame(previous => previous.every((value, index) => value === frame[index]) ? previous : frame)
+    }
+  }
+
+  useLayoutEffect(measureMinimap, [available, loaded, width, height, scale])
+
+  function seekMinimap(event: MouseEvent<HTMLButtonElement>) {
+    const container = stage.current
+    const sheet = paper.current
+    const overview = minimap.current
+    if (!container || !sheet || !overview) return
+
+    const point = event.detail === 0
+      ? [0.5, 0.5]
+      : pointInImage(event.clientX, event.clientY, overview.getBoundingClientRect(), 1, 1)
+    const imageRect = sheet.getBoundingClientRect()
+    const stageRect = container.getBoundingClientRect()
+    container.scrollBy({
+      left: imageRect.left - stageRect.left - container.clientLeft + imageRect.width * point[0] - container.clientWidth / 2,
+      top: imageRect.top - stageRect.top - container.clientTop + imageRect.height * point[1] - container.clientHeight / 2,
+    })
+  }
+
+  function panMinimap(event: KeyboardEvent<HTMLButtonElement>) {
+    const container = stage.current
+    if (!container) return
+    const step: Record<string, Point> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
+    const direction = step[event.key]
+    if (!direction) return
+
+    event.preventDefault()
+    container.scrollBy({ left: direction[0] * container.clientWidth / 4, top: direction[1] * container.clientHeight / 4 })
+  }
 
   function adjustZoom(factor: number) {
     setManualZoom(clamp(scale * factor, MIN_ZOOM, MAX_ZOOM))
@@ -248,8 +331,9 @@ export function DiagramViewer({
   }
 
   const sheetStyle = hasFrame ? { width: width * scale, height: height * scale } : undefined
-  const region = draft ?? selection
+  const region = draft ?? (showSelection ? selection : null)
   const units = kind === 'raster_pixels' ? 'px' : 'ед. SVG'
+  const [visibleX, visibleY, visibleWidth, visibleHeight] = minimapFrame
 
   return (
     <section
@@ -260,6 +344,10 @@ export function DiagramViewer({
           cancelDrag()
           setSelecting(false)
         }
+        if (event.key === 'Escape' && layersOpen) {
+          setLayersOpen(false)
+          if (event.target instanceof Element && event.target.closest('.viewer-layers')) layerToggle.current?.focus()
+        }
       }}
     >
       <div className="viewer-toolbar">
@@ -268,23 +356,6 @@ export function DiagramViewer({
           {source && subtitle && <p>{subtitle}</p>}
         </div>
         <div className="viewer-controls" aria-label="Масштаб и выделение">
-          <button type="button" className={manualZoom === null ? 'viewer-tool is-active' : 'viewer-tool'}
-            aria-pressed={manualZoom === null} onClick={showFit} disabled={!hasFrame || failed}>
-            По размеру
-          </button>
-          <button type="button" className={manualZoom === 1 ? 'viewer-tool is-active' : 'viewer-tool'}
-            aria-label="Масштаб 1:1" aria-pressed={manualZoom === 1}
-            onClick={() => setManualZoom(1)} disabled={!hasFrame || failed}>
-            1:1
-          </button>
-          <button type="button" className="viewer-tool" aria-label="Уменьшить масштаб"
-            onClick={() => adjustZoom(0.8)} disabled={!hasFrame || failed || scale <= MIN_ZOOM}>
-            −
-          </button>
-          <button type="button" className="viewer-tool" aria-label="Увеличить масштаб"
-            onClick={() => adjustZoom(1.25)} disabled={!hasFrame || failed || scale >= MAX_ZOOM}>
-            +
-          </button>
           {onSelectRegion && kind === 'raster_pixels' && (
             <button type="button" className={cropMode ? 'viewer-tool is-active' : 'viewer-tool'}
               aria-pressed={cropMode} disabled={!canSelect}
@@ -295,6 +366,32 @@ export function DiagramViewer({
               Выбрать область
             </button>
           )}
+          {onOpenCatalog && <button type="button" className="viewer-tool viewer-icon-tool"
+            aria-label="Быстрая библиотека УГО" title="Быстрая библиотека УГО" onClick={onOpenCatalog}>
+            <ViewerIcon name="catalog" />
+          </button>}
+          <div className="viewer-zoom" role="group" aria-label="Масштаб">
+            <button type="button" className="viewer-tool viewer-icon-tool" aria-label="Уменьшить масштаб"
+              onClick={() => adjustZoom(0.8)} disabled={!hasFrame || failed || scale <= MIN_ZOOM}>
+              −
+            </button>
+            <span className="viewer-scale" title={hasFrame ? `${width} × ${height} ${units}` : undefined}>
+              {hasFrame && !failed ? `${Math.round(scale * 100)}%` : '-'}
+            </span>
+            <button type="button" className="viewer-tool viewer-icon-tool" aria-label="Увеличить масштаб"
+              onClick={() => adjustZoom(1.25)} disabled={!hasFrame || failed || scale >= MAX_ZOOM}>
+              +
+            </button>
+          </div>
+          <button type="button" className={manualZoom === null ? 'viewer-tool is-active' : 'viewer-tool'}
+            aria-pressed={manualZoom === null} onClick={showFit} disabled={!hasFrame || failed}>
+            По размеру
+          </button>
+          <button type="button" className={manualZoom === 1 ? 'viewer-tool is-active' : 'viewer-tool'}
+            aria-label="Масштаб 1:1" aria-pressed={manualZoom === 1}
+            onClick={() => setManualZoom(1)} disabled={!hasFrame || failed}>
+            1:1
+          </button>
         </div>
       </div>
       {cropMode && (
@@ -309,36 +406,66 @@ export function DiagramViewer({
           }}
         />
       )}
-      <div ref={stage} className={cropMode ? 'viewer-stage is-selecting' : 'viewer-stage'}
-        tabIndex={0} role="region" aria-label="Холст схемы"
-      >
-        {source && !failed ? (
-          <div
-            className="viewer-paper"
-            ref={paper}
-            style={sheetStyle}
-            onPointerDown={startDrag}
-            onPointerMove={moveDrag}
-            onPointerUp={endDrag}
-            onPointerCancel={cancelDrag}
-            onLostPointerCapture={cancelDrag}
-          >
-            <img key={source} className="viewer-image" src={source} alt={alt} draggable={false}
-              onLoad={onImageLoad} onError={() => setFailedSource(source)} />
-            {loaded && bounds && (
-              <>
-                {evidence && <div className="viewer-highlight" aria-hidden="true" style={overlayStyle(evidence, bounds, scale)} />}
-                {region && <div className="viewer-selection" aria-hidden="true" style={overlayStyle(region, bounds, scale)} />}
-              </>
-            )}
-          </div>
-        ) : (
-          <div className="viewer-placeholder" role="status">
-            {failed ? 'Не удалось открыть схему' : 'Откройте или загрузите схему'}
-          </div>
+      <div className="viewer-viewport">
+        <div ref={stage} className={cropMode ? 'viewer-stage is-selecting' : 'viewer-stage'}
+          tabIndex={0} role="region" aria-label="Холст схемы" onScroll={measureMinimap}
+        >
+          {source && !failed ? (
+            <div
+              className="viewer-paper"
+              ref={paper}
+              style={sheetStyle}
+              onPointerDown={startDrag}
+              onPointerMove={moveDrag}
+              onPointerUp={endDrag}
+              onPointerCancel={cancelDrag}
+              onLostPointerCapture={cancelDrag}
+            >
+              <img key={source} className="viewer-image" src={source} alt={alt} draggable={false}
+                onLoad={onImageLoad} onError={() => setFailedSource(source)} />
+              {loaded && bounds && (
+                <>
+                  {showEvidence && evidence && <div className="viewer-highlight" aria-hidden="true" style={overlayStyle(evidence, bounds, scale)} />}
+                  {region && <div className="viewer-selection" aria-hidden="true" style={overlayStyle(region, bounds, scale)} />}
+                </>
+              )}
+            </div>
+          ) : (
+            <div className="viewer-placeholder" role="status">
+              {failed ? 'Не удалось открыть схему' : 'Откройте или загрузите схему'}
+            </div>
+          )}
+        </div>
+        {source && loaded && hasFrame && (
+          <>
+            <div className="viewer-context-tools">
+              <button type="button" className="viewer-tool" ref={layerToggle} aria-expanded={layersOpen}
+                aria-controls={layersOpen ? layerPanelId : undefined} onClick={() => setLayersOpen(previous => !previous)}>
+                <ViewerIcon name="layers" /> Слои
+              </button>
+              {layersOpen && <fieldset id={layerPanelId} className="viewer-layers" aria-label="Слои схемы">
+                <label><input type="checkbox" checked={showEvidence} onChange={event => setShowEvidence(event.target.checked)} />Отметка аудита</label>
+                {canSelect && <label><input type="checkbox" checked={showSelection} onChange={event => setShowSelection(event.target.checked)} />Выделенная область</label>}
+              </fieldset>}
+              {onOpenProperties && <button type="button" className="viewer-tool" onClick={onOpenProperties}>
+                <ViewerIcon name="properties" /> Свойства
+              </button>}
+            </div>
+            <button type="button" className="viewer-minimap" aria-label="Мини-карта"
+              title="Мини-карта" onClick={seekMinimap} onKeyDown={panMinimap}>
+              <span ref={minimap} className="viewer-minimap-map"
+                style={{ '--minimap-aspect': width / height } as CSSProperties}>
+                <img src={source} alt="" draggable={false} />
+                <span className="viewer-minimap-frame" aria-hidden="true" style={{
+                  left: `${visibleX * 100}%`, top: `${visibleY * 100}%`,
+                  width: `${visibleWidth * 100}%`, height: `${visibleHeight * 100}%`,
+                }} />
+              </span>
+            </button>
+          </>
         )}
       </div>
-      <div className="viewer-caption">
+      {(cropMode || (selection && canSelect)) && <div className="viewer-caption">
         {selection && canSelect ? (
           <span className="viewer-coordinate-note">
             Область {selection[2]} × {selection[3]} px
@@ -346,11 +473,8 @@ export function DiagramViewer({
               Снять выделение
             </button>
           </span>
-        ) : <span>{cropMode ? 'Выделите фрагмент на схеме или введите координаты' : ''}</span>}
-        {hasFrame && !failed && (
-          <span className="viewer-scale">{width} × {height} {units} · {Math.round(scale * 100)}%</span>
-        )}
-      </div>
+        ) : <span>Выделите фрагмент на схеме или введите координаты</span>}
+      </div>}
     </section>
   )
 }

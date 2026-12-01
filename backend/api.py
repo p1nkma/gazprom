@@ -290,7 +290,7 @@ def create_app() -> FastAPI:
 
         headers = {
             **ASSET_HEADERS,
-            "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+            "Content-Security-Policy": "sandbox allow-popups; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
         }
         if download:
             headers["Content-Disposition"] = f'attachment; filename="audit-{report_id}.html"'

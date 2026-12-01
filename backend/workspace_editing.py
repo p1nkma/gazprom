@@ -28,7 +28,7 @@ class Patch(Contract):
     base_version_id: UUID
     finding_ids: list[str]
     operations: list[Operation]
-    status: Literal["proposed", "stale", "applied", "undone"] = "proposed"
+    status: Literal["proposed", "stale", "applied", "undone", "rejected"] = "proposed"
     applied_version_id: UUID | None = None
     applied_operation_ids: list[UUID] = Field(default_factory=list)
 
@@ -161,6 +161,19 @@ class WorkspaceEditing:
             operations_for(patch, selected),
             version.source_artifact.id,
         )
+
+    def reject(self, id: UUID, key: str) -> Patch:
+        with self.store.write() as (db, _):
+            patch = require(db, "patches", id, Patch)
+
+            def reject_proposal() -> Patch:
+                if patch.status not in {"proposed", "rejected"}:
+                    raise ApiError(409, "patch_not_proposed", "Предложение уже обработано")
+                rejected = patch.model_copy(update={"status": "rejected"})
+                db.execute("UPDATE patches SET data = ? WHERE id = ?", (encode(rejected), str(id)))
+                return rejected
+
+            return idempotent(db, f"patch:{id}:reject", key, "", Patch, reject_proposal)
 
     def current(self, db: DB, document: Document, expected_version_id: UUID) -> Version:
         if document.current_version_id != expected_version_id:

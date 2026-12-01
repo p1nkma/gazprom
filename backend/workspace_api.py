@@ -5,6 +5,7 @@ from fastapi import APIRouter, File, Form, Header, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 
+from .assistant_commands import AssistantAccepted, AssistantInput, command
 from .contracts import AuditReport, ErrorResponse, Version
 from .errors import ApiError
 from .profile import CATALOG, CATALOG_VERSION, DEMO_SOURCE, RULESET_VERSION, ports_for
@@ -36,6 +37,14 @@ from .workspace_contracts import (
     UploadResult,
 )
 from .workspace_editing import ManualInput, Patch, WorkspaceEditing
+from .workspace_folders import (
+    Folder,
+    FolderCreate,
+    FolderEditing,
+    FolderPlacement,
+    FolderTree,
+)
+from .workspace_graph import EditorGraph, GraphCreate, GraphEditing, GraphSave
 from .workspace_worker import WorkspaceWorker
 
 FILE_LIMIT = 10 * 1024 * 1024
@@ -58,6 +67,8 @@ def workspace_router(
             "4XX": {"model": ErrorResponse, "description": "Ошибка запроса"},
         },
     )
+    graph = GraphEditing(commands.store)
+    folders = FolderEditing(commands.store)
 
     @router.get("/projects")
     def list_projects() -> list[Project]:
@@ -70,6 +81,18 @@ def workspace_router(
     @router.get("/projects/{project_id}")
     def get_project(project_id: UUID) -> ProjectDetail:
         return commands.project(project_id)
+
+    @router.get("/projects/{project_id}/folders")
+    def get_folders(project_id: UUID) -> FolderTree:
+        return folders.get(project_id)
+
+    @router.post("/projects/{project_id}/folders", status_code=201)
+    def create_folder(project_id: UUID, body: FolderCreate, key: Key) -> Folder:
+        return folders.create(project_id, body, key)
+
+    @router.post("/documents/{document_id}/folder")
+    def place_document(document_id: UUID, body: FolderPlacement, key: Key) -> FolderPlacement:
+        return folders.place(document_id, body, key)
 
     @router.get("/documents/{document_id}")
     def get_document(document_id: UUID) -> Document:
@@ -127,6 +150,13 @@ def workspace_router(
         worker.wake.set()
         return result
 
+    @router.post("/chats/{chat_id}/commands", status_code=202)
+    def assistant_command(chat_id: UUID, body: AssistantInput, key: Key) -> AssistantAccepted:
+        result = command(commands, chat_id, body, key, worker.archive)
+        if result.job_id is not None:
+            worker.wake.set()
+        return result
+
     @router.post("/chats/{chat_id}/audits", status_code=202)
     def audit(chat_id: UUID, body: AuditInput, key: Key) -> JobAccepted:
         result = commands.start_audit(chat_id, body, key)
@@ -177,6 +207,18 @@ def workspace_router(
     def create_version(document_id: UUID, body: ManualInput, key: Key) -> Version:
         return edits.manual(document_id, body, key)
 
+    @router.get("/versions/{version_id}/editor")
+    def get_editor_graph(version_id: UUID) -> EditorGraph:
+        return graph.get(version_id)
+
+    @router.post("/projects/{project_id}/editor", status_code=201)
+    def create_editor_graph(project_id: UUID, body: GraphCreate, key: Key) -> Version:
+        return graph.create(project_id, body, key)
+
+    @router.post("/documents/{document_id}/editor", status_code=201)
+    def save_editor_graph(document_id: UUID, body: GraphSave, key: Key) -> Version:
+        return graph.save(document_id, body, key)
+
     @router.get("/patches/{patch_id}")
     def get_patch(patch_id: UUID) -> Patch:
         return edits.patch(patch_id)
@@ -209,6 +251,10 @@ def workspace_router(
     @router.post("/patches/{patch_id}/undo", status_code=201)
     def undo(patch_id: UUID, body: PatchCommand, key: Key) -> Version:
         return edits.command(patch_id, body, key, reverse=True)
+
+    @router.post("/patches/{patch_id}/reject")
+    def reject(patch_id: UUID, key: Key) -> Patch:
+        return edits.reject(patch_id, key)
 
     @router.get("/profiles")
     def profiles() -> list[Profile]:

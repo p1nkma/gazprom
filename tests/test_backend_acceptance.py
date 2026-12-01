@@ -220,6 +220,44 @@ class BackendAcceptanceTests(TestCase):
                     self.assertEqual(html.status_code, 200)
                     self.assertIn(finding["id"], html.text)
 
+    def test_imported_svg_matches_saved_assignment_by_unique_tags(self):
+        fixtures = FIXTURES / "audit/dense"
+        clean = (fixtures / "unit-control.svg").read_bytes()
+        mismatch = (fixtures / "unit-tag-mismatch.svg").read_bytes()
+        duplicate = clean.replace(b">LT-102<", b">LT-101<")
+
+        with self.client() as client:
+            _, chat = self.open_workspace(client)
+            queued = self.post(client, f"chats/{chat}/generate", 202, json={
+                "text": "колонна К-101 с датчиком уровня LT-101", "synthetic": True,
+            })
+            generated = self.job(client, queued["job_id"])
+            intent_ref = generated["intent_ref"]
+            original_report = client.get(f"reports/{self.ref(generated, 'report')}").json()
+            for name, svg, expected in (
+                ("clean.svg", clean, "pass"),
+                ("mismatch.svg", mismatch, "violation"),
+                ("duplicate.svg", duplicate, "violation"),
+            ):
+                with self.subTest(name=name):
+                    upload = self.post(client, f"chats/{chat}/uploads", 201,
+                                       files={"file": (name, svg, "image/svg+xml")},
+                                       data={"synthetic": "true"})
+                    queued = self.post(client, f"chats/{chat}/audits", 202, json={
+                        "version_id": upload["version"]["id"], "intent_ref": intent_ref,
+                    })
+                    finished = self.job(client, queued["job_id"])
+                    report = client.get(f"reports/{self.ref(finished, 'report')}").json()
+                    self.assertNotEqual(report["ruleset_version"], original_report["ruleset_version"])
+                    tag, = [f for f in report["findings"] if f["rule_id"] == "demo.intent.tag_present"
+                            and f["expected"]["tag"] == "LT-101"]
+                    attachment, = [f for f in report["findings"] if f["rule_id"] == "demo.intent.attachment"]
+                    self.assertEqual((tag["status"], attachment["status"]), (expected, expected))
+                    if expected == "pass":
+                        self.assertEqual(report["verdict"], "pass")
+                        self.assertEqual(tag["actual"]["tag"], "LT-101")
+                        self.assertEqual(attachment["actual"], attachment["expected"])
+
     def test_undo_preserves_unrelated_edit_and_earlier_artifacts(self):
         original = (FIXTURES / "audit/full-frame.svg").read_bytes().replace(
             b'height="120"', b'height="100"'
