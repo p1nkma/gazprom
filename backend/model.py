@@ -137,6 +137,19 @@ def infer_structured(
     raise AssertionError("Model retry loop terminated unexpectedly")
 
 
+def _strip_json_fences(raw_text: str) -> str:
+    stripped = raw_text.strip()
+    if stripped.startswith("```"):
+        lines = stripped.splitlines()
+        if len(lines) >= 2 and lines[-1].strip() == "```":
+            return "\n".join(lines[1:-1]).strip()
+    return stripped
+
+
+def _validate_model_output(raw_text: str, result_type: type[Result]) -> Result:
+    return result_type.model_validate_json(_strip_json_fences(raw_text))
+
+
 def request_model(
     settings: ModelSettings, payload: dict, result_type: type[Result]
 ) -> Result:
@@ -195,7 +208,7 @@ def request_model(
         ]
         if len(messages) != 1:
             raise ValueError
-        output = result_type.model_validate_json(messages[0])
+        output = _validate_model_output(messages[0], result_type)
         usage = result.get("usage")
         tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
         log.info(
@@ -291,7 +304,7 @@ def request_polza(settings: ModelSettings, payload: dict, result_type: type[Resu
         choice, = response["choices"]
         if choice["finish_reason"] != "stop":
             raise ValueError
-        output = result_type.model_validate_json(choice["message"]["content"])
+        output = _validate_model_output(choice["message"]["content"], result_type)
         usage = response.get("usage")
         tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
         request_id = response.get("id")
@@ -362,10 +375,10 @@ def infer_image(
         },
     ]
     instructions = IMAGE_INSTRUCTIONS
-    if settings.provider == "polza":
+    if settings.cloud_mode:
         instructions += (
             " Для вертикальной колонны включи скруглённые днища. "
-            " Исключи линии, стрелки и блоки показаний, выходящие за корпус."
+            "Исключи линии, стрелки и блоки показаний, выходящие за корпус."
         )
     result = infer_structured(settings, instructions, content, RasterPayload)
     if any(

@@ -276,6 +276,37 @@ class BackendAcceptanceTests(TestCase):
             self.assertTrue(sent["messages"][1]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,"))
             self.assertEqual(post.call_count, 1)
 
+    def test_yandex_confirms_rounded_column_and_strips_json_fence(self):
+        image = Image.new("RGB", (480, 460), "#bebec3")
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle((176, 61, 259, 350), radius=27, fill="#a0a0a0")
+        stream = BytesIO()
+        image.save(stream, format="PNG")
+        fenced = "```json\n" + json.dumps({"observations": [{"kind": "column", "tag": None, "bbox": [162, 59, 98, 293]}]}) + "\n```"
+        envelope = {
+            "status": "completed",
+            "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": fenced}]}],
+        }
+        with patch("backend.model.urlopen") as post, self.client(
+            CASE8_MODEL_PROVIDER="yandex", YANDEX_FOLDER_ID="folder-1", YANDEX_API_KEY="test-key"
+        ) as client:
+            post.return_value.__enter__.return_value = BytesIO(json.dumps(envelope).encode())
+            _, chat = self.open_workspace(client)
+            version = self.post(client, f"chats/{chat}/uploads", 201,
+                                files={"file": ("column.png", stream.getvalue(), "image/png")},
+                                data={"synthetic": "true"})["version"]["id"]
+            queued = self.post(client, f"chats/{chat}/commands", 202, json={
+                "version_id": version, "text": "Проверь схему", "synthetic": True,
+            })
+            job = self.job(client, queued["job_id"])
+            report = client.get(f"reports/{self.ref(job, 'report')}").json()
+            finding, = [f for f in report["findings"] if f["rule_id"] == "demo.column.min_ratio"]
+            self.assertEqual(finding["status"], "pass")
+            self.assertEqual(finding["evidence"][0]["bbox"], [176, 61, 84, 290])
+            sent = json.loads(post.call_args.args[0].data)
+            self.assertNotIn("Справочное пояснение инженера", sent["input"][0]["content"][0]["text"])
+            self.assertIn("скруглённые днища", sent["instructions"])
+
     def test_catalog_lists_only_available_demo_symbols(self):
         with self.client() as client:
             self.assertEqual(client.get("profiles/official/catalog").status_code, 404)

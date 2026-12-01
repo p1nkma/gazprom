@@ -395,12 +395,26 @@ class WorkspaceWorker:
 
         try:
             width, height = map(int, scene.viewport[2:])
+            normalized_context = (context or "").strip().casefold().rstrip(".!?")
+            meaningful_context = (
+                None
+                if normalized_context in {
+                    "",
+                    "проверь схему",
+                    "проверь лист",
+                    "проверь версию",
+                    "проверить версию",
+                    "проверь схему и предложи исправления",
+                    "проверь лист после отмены",
+                }
+                else context
+            )
             candidates = infer_image(
-                self.settings, source, media, width, height, context=context
+                self.settings, source, media, width, height, context=meaningful_context
             )
             artifact_id = version.source_artifact.id
             scene = apply_model_observations(scene, candidates, artifact_id)
-            if self.settings.provider == "polza" and media == "image/png" and any(
+            if self.settings.cloud_mode and media == "image/png" and any(
                 candidate.kind == "column" for candidate in candidates
             ):
                 scene = confirm_rounded_columns(scene, decode_image(source, media), artifact_id)
@@ -424,6 +438,8 @@ class WorkspaceWorker:
             refs.append(Ref(kind="intent", id=intent.id, revision=intent.revision))
         if partial:
             text = "Сохранён частичный результат."
+            if intent is not None and intent.unresolved:
+                text += "\n" + "\n".join(intent.unresolved[:3])
         elif job.kind == "generate" and report and report.verdict == "pass":
             text = "Первый экспорт прошёл проверку."
         elif job.kind == "generate":

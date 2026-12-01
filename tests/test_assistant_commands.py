@@ -75,3 +75,35 @@ class AssistantCommandTests(TestCase):
             self.assertEqual(report["verdict"], "incomplete")
             self.assertEqual(report["coverage"]["violation"], 0)
             self.assertIn("Колонна К-1", client.get(f"chats/{chat}").json()["messages"][-1]["text"])
+
+    def test_combined_audit_intent_and_unknown_report_explanation(self):
+        png = (acceptance.FIXTURES / "audit/dense/unit-defect.png").read_bytes()
+        with self.client(CASE8_ALLOW_REAL_PNG="1") as client:
+            _, chat = self.open_workspace(client)
+            version = self.post(client, f"chats/{chat}/uploads", 201, files={
+                "file": ("unit-defect.png", png, "image/png"),
+            }, data={"synthetic": "false"})["version"]["id"]
+            combined = self.post(client, f"chats/{chat}/commands", 202, json={
+                "text": "Проверь схему и объясни замечания", "version_id": version,
+            })
+            self.assertEqual(combined["kind"], "audit")
+            report_id = self.ref(self.job(client, combined["job_id"]), "report")
+            explained = self.post(client, f"chats/{chat}/commands", 202, json={
+                "text": "Почему требует проверки?", "version_id": version, "report_id": report_id,
+            })
+            self.assertEqual(explained["kind"], "reply")
+            reply_text = client.get(f"chats/{chat}").json()["messages"][-1]["text"]
+            self.assertIn("Отчёт частичный", reply_text)
+            self.assertIn("Пропорция не измерена", reply_text)
+
+    def test_partial_generation_posts_unresolved_reason_in_chat(self):
+        with self.client() as client:
+            _, chat = self.open_workspace(client)
+            accepted = self.post(client, f"chats/{chat}/commands", 202, json={
+                "text": "Создай схему из ёмкости Е-101 через фильтр F-101 в насос Н-101",
+            })
+            self.assertEqual(accepted["kind"], "generate")
+            self.job(client, accepted["job_id"])
+            reply_text = client.get(f"chats/{chat}").json()["messages"][-1]["text"]
+            self.assertIn("F-101", reply_text)
+            self.assertIn("нет учебного УГО", reply_text)

@@ -29,10 +29,21 @@ REFERENCE = re.compile(r"\b(scada|hmi|isa|nema|нотаци\w*|норм\w*|ст�
 SCREEN = re.compile(r"\b(что за экран|какой экран|что это за|откуда этот экран|что на экране)\b", re.IGNORECASE)
 OCR_QUESTION = re.compile(r"\b(тег\w*|подпис\w*|распозн\w*|ocr|что на экране)\b", re.IGNORECASE)
 AUDIT = re.compile(r"\b(провер\w*|аудит\w*|свер\w*|найди\w*|оцени\w*)\b")
+AUDIT_ACTION = re.compile(
+    r"\b(проверь\w*|проверить|проведи\w*\s+(?:проверк\w*|аудит\w*)|запусти\w*\s+(?:проверк\w*|аудит\w*)|аудируй\w*|сверь\w*|сверить|найди\w*|оцени\w*)\b"
+)
 FIX = re.compile(r"\b(исправ\w*|предлож\w*|поправ\w*)\b")
 GENERATE = re.compile(r"\b(создай\w*|сгенер\w*|построй\w*|нарисуй\w*|собери\w*)\b")
 EQUIPMENT = re.compile(r"\b(колонн\w*|емкост\w*|насос\w*|датчик\w*|фильтр\w*)\b")
 MANUAL = re.compile(r"\b(перемест\w*|добав\w*|удал\w*|замен\w*|переимен\w*|соедин\w*)\b")
+
+
+def _format_source(item) -> str:
+    source = item.source_ref
+    location = f", стр. {source.page}" if source.page is not None else ""
+    if source.clause:
+        location += f", п. {source.clause}"
+    return f" Источник: {source.document}{location}."
 
 
 def explain_report(report: AuditReport, query: str) -> str:
@@ -42,11 +53,20 @@ def explain_report(report: AuditReport, query: str) -> str:
         lines.append("Отчёт частичный, соответствие всему стандарту не установлено.")
     violations = [item for item in report.findings if item.status == "violation"]
     for item in violations[:3]:
-        source = item.source_ref
-        location = f", стр. {source.page}" if source.page is not None else ""
-        if source.clause:
-            location += f", п. {source.clause}"
-        lines.append(f"{item.explanation} Источник: {source.document}{location}.")
+        lines.append(f"{item.explanation}{_format_source(item)}")
+    if not violations:
+        unknowns = [
+            item for item in report.findings
+            if item.status == "unknown" and item.rule_id not in {"demo.raster.ocr_text", "demo.raster.ocr_region"}
+        ]
+        for item in unknowns[:3]:
+            lines.append(f"{item.explanation}{_format_source(item)}")
+        if any(item.rule_id == "demo.raster.ocr_limit" for item in unknowns):
+            lines.append("Чтобы проверить участок листа, выделите область на схеме и повторите проверку.")
+        for item in report.findings:
+            if item.status == "pass" and item.rule_id == "demo.column.min_ratio":
+                lines.append(f"{item.explanation}{_format_source(item)}")
+                break
     if OCR_QUESTION.search(query):
         words = dict.fromkeys(
             item.actual["text"] for item in report.findings
@@ -59,10 +79,12 @@ def explain_report(report: AuditReport, query: str) -> str:
 
 def request_kind(text: str, has_version: bool) -> str:
     normalized = text.casefold().replace("ё", "е")
-    if EXPLAIN.search(normalized):
-        return "reply"
     if GENERATE.search(normalized):
         return "generate"
+    if AUDIT_ACTION.search(normalized):
+        return "audit"
+    if EXPLAIN.search(normalized):
+        return "reply"
     if AUDIT.search(normalized) or FIX.search(normalized):
         return "audit"
     if SCREEN.search(normalized):
