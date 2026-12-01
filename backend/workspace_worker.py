@@ -173,7 +173,7 @@ class WorkspaceWorker:
             with self.store.connect() as db:
                 intent = get_intent(db, job.intent_ref, job.project_id)
         if intent is None:
-            if self.settings.provider == "yandex" and (
+            if self.settings.cloud_mode and (
                 not payload.generation.synthetic
                 or len(payload.answers_synthetic) != len(payload.answers)
                 or not all(payload.answers_synthetic)
@@ -382,21 +382,29 @@ class WorkspaceWorker:
     def enrich_raster(
         self, source, media, scene, version: Version, context: str | None
     ):
-        if self.settings.provider != "yandex":
+        if not self.settings.cloud_mode:
             return scene, None
         if not self.settings.available:
-            return scene, "Yandex AI Studio не настроен. Доступны локальные наблюдения."
+            return scene, f"{self.settings.model_name} не настроена. Доступны локальные наблюдения."
         from .model import infer_image
-        from .raster import apply_model_observations
+        from .raster import (
+            apply_model_observations,
+            confirm_rounded_columns,
+            decode_image,
+        )
 
         try:
             width, height = map(int, scene.viewport[2:])
             candidates = infer_image(
                 self.settings, source, media, width, height, context=context
             )
-            return apply_model_observations(
-                scene, candidates, version.source_artifact.id
-            ), None
+            artifact_id = version.source_artifact.id
+            scene = apply_model_observations(scene, candidates, artifact_id)
+            if self.settings.provider == "polza" and media == "image/png" and any(
+                candidate.kind == "column" for candidate in candidates
+            ):
+                scene = confirm_rounded_columns(scene, decode_image(source, media), artifact_id)
+            return scene, None
         except ApiError as exc:
             return scene, exc.message
 

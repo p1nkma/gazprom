@@ -165,7 +165,7 @@ class Profile(Contract):
 
 
 class RuntimeSettings(Contract):
-    model_provider: Literal["demo_parser", "yandex"]
+    model_provider: Literal["demo_parser", "yandex", "polza"]
     cloud_mode: bool
     model_name: str | None
     model_available: bool

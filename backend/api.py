@@ -370,7 +370,7 @@ def create_app() -> FastAPI:
         workspace_router(
             WorkspaceCommands(
                 workspace,
-                cloud_mode=config.provider == "yandex",
+                cloud_mode=config.cloud_mode,
                 allow_real_png=config.real_png_allowed,
             ),
             WorkspaceEditing(workspace),

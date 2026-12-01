@@ -29,6 +29,7 @@
 .viewer-viewport {
   position: relative;
   isolation: isolate;
+  container-type: inline-size;
   flex: 1;
   min-block-size: 0;
   display: flex;
@@ -150,4 +151,35 @@
 @media (max-height: 640px) {
   .viewer-viewport .viewer-minimap { block-size: 66px; padding-block: 4px; }
   .viewer-minimap-map { inline-size: min(160px, 100%, calc(56px * var(--minimap-aspect))); }
+}
+
+.diagram-viewer .viewer-dock {
+  position: absolute;
+  inset: auto 8px 12px;
+  z-index: 2;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  margin-inline: auto;
+  padding: 4px;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+  box-shadow: 0 2px 6px #2f2c2713;
+}
+
+.viewer-stage.is-panning {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.viewer-stage.is-panning:active { cursor: grabbing; }
+
+@container (max-width: 720px) {
+  .viewer-viewport .viewer-minimap, .viewer-context-tools { bottom: 56px; }
+}
+
+@container (max-width: 390px) {
+  .viewer-viewport .viewer-minimap, .viewer-context-tools { bottom: 90px; }
 }

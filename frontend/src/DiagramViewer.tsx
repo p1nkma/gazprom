@@ -25,6 +25,8 @@ type DiagramViewerProps = {
   onSelectRegion?: (region: DiagramRegion | null) => void
   onOpenProperties?: () => void
   onOpenCatalog?: () => void
+  fullscreen?: boolean
+  onToggleFullscreen?: () => void
   alt?: string
   subtitle?: string
 }
@@ -101,11 +103,14 @@ function visibleFrame(stage: HTMLDivElement, paper: HTMLDivElement): Bounds {
   return [left, top, right - left, bottom - top]
 }
 
-function ViewerIcon({ name }: { name: 'layers' | 'properties' | 'catalog' }) {
+function ViewerIcon({ name }: { name: 'layers' | 'properties' | 'catalog' | 'hand' | 'expand' | 'collapse' }) {
   const path = {
     layers: 'm2 6 6-3 6 3-6 3-6-3Zm0 3 6 3 6-3M2 12l6 3 6-3',
     properties: 'M2 4h3m4 0h5M2 8h7m4 0h1M2 12h1m4 0h7M5 2.5v3m4 1v3m-6 1v3',
     catalog: 'm2.5 5 5.5-3 5.5 3v6L8 14l-5.5-3V5Zm0 0L8 8l5.5-3M8 8v6',
+    hand: 'M6 8V3.5a1 1 0 0 1 2 0V7 2.5a1 1 0 0 1 2 0V7 4a1 1 0 0 1 2 0v3.5-2a1 1 0 0 1 2 0V10a4 4 0 0 1-4 4H8c-1 0-2-.5-2.7-1.3L2.5 9.5a1.2 1.2 0 0 1 1.8-1.6L6 9.4',
+    expand: 'M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4',
+    collapse: 'M2 6h4V2m4 0v4h4m0 4h-4v4m-4 0v-4H2',
   }[name]
   return <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"
     strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={path} /></svg>
@@ -173,6 +178,8 @@ export function DiagramViewer({
   onSelectRegion,
   onOpenProperties,
   onOpenCatalog,
+  fullscreen = false,
+  onToggleFullscreen,
   alt = 'Мнемосхема',
   subtitle,
 }: DiagramViewerProps) {
@@ -182,11 +189,13 @@ export function DiagramViewer({
   const layerToggle = useRef<HTMLButtonElement>(null)
   const layerPanelId = useId()
   const drag = useRef<Drag | null>(null)
+  const pan = useRef<{ pointerId: number; pointer: Point; scroll: Point } | null>(null)
   const [available, setAvailable] = useState({ width: 0, height: 0 })
   const [image, setImage] = useState<ImageSize | null>(null)
   const [failedSource, setFailedSource] = useState<string | null>(null)
   const [manualZoom, setManualZoom] = useState<number | null>(null)
   const [selecting, setSelecting] = useState(false)
+  const [hand, setHand] = useState(false)
   const [draft, setDraft] = useState<DiagramRegion | null>(null)
   const [minimapFrame, setMinimapFrame] = useState<Bounds>(FULL_FRAME)
   const [layersOpen, setLayersOpen] = useState(false)
@@ -293,6 +302,32 @@ export function DiagramViewer({
     setFailedSource(current => current === source ? null : current)
   }
 
+  function startPan(event: PointerEvent<HTMLDivElement>) {
+    if (!hand || event.button !== 0 || !event.isPrimary) return
+    const container = event.currentTarget
+    event.preventDefault()
+    container.focus({ preventScroll: true })
+    container.setPointerCapture(event.pointerId)
+    pan.current = {
+      pointerId: event.pointerId,
+      pointer: [event.clientX, event.clientY],
+      scroll: [container.scrollLeft, container.scrollTop],
+    }
+  }
+
+  function movePan(event: PointerEvent<HTMLDivElement>) {
+    const active = pan.current
+    if (!active || active.pointerId !== event.pointerId) return
+    event.currentTarget.scrollTo(
+      active.scroll[0] + active.pointer[0] - event.clientX,
+      active.scroll[1] + active.pointer[1] - event.clientY,
+    )
+  }
+
+  function endPan(event: PointerEvent<HTMLDivElement>) {
+    if (pan.current?.pointerId === event.pointerId) pan.current = null
+  }
+
   function position(event: PointerEvent<HTMLDivElement>): Point {
     return pointInImage(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect(), width, height)
   }
@@ -350,50 +385,9 @@ export function DiagramViewer({
         }
       }}
     >
-      <div className="viewer-toolbar">
-        <div className="viewer-heading">
-          <h2>{source ? alt : 'Схема'}</h2>
-          {source && subtitle && <p>{subtitle}</p>}
-        </div>
-        <div className="viewer-controls" aria-label="Масштаб и выделение">
-          {onSelectRegion && kind === 'raster_pixels' && (
-            <button type="button" className={cropMode ? 'viewer-tool is-active' : 'viewer-tool'}
-              aria-pressed={cropMode} disabled={!canSelect}
-              onClick={() => {
-                cancelDrag()
-                setSelecting(previous => !previous)
-              }}>
-              Выбрать область
-            </button>
-          )}
-          {onOpenCatalog && <button type="button" className="viewer-tool viewer-icon-tool"
-            aria-label="Быстрая библиотека УГО" title="Быстрая библиотека УГО" onClick={onOpenCatalog}>
-            <ViewerIcon name="catalog" />
-          </button>}
-          <div className="viewer-zoom" role="group" aria-label="Масштаб">
-            <button type="button" className="viewer-tool viewer-icon-tool" aria-label="Уменьшить масштаб"
-              onClick={() => adjustZoom(0.8)} disabled={!hasFrame || failed || scale <= MIN_ZOOM}>
-              −
-            </button>
-            <span className="viewer-scale" title={hasFrame ? `${width} × ${height} ${units}` : undefined}>
-              {hasFrame && !failed ? `${Math.round(scale * 100)}%` : '-'}
-            </span>
-            <button type="button" className="viewer-tool viewer-icon-tool" aria-label="Увеличить масштаб"
-              onClick={() => adjustZoom(1.25)} disabled={!hasFrame || failed || scale >= MAX_ZOOM}>
-              +
-            </button>
-          </div>
-          <button type="button" className={manualZoom === null ? 'viewer-tool is-active' : 'viewer-tool'}
-            aria-pressed={manualZoom === null} onClick={showFit} disabled={!hasFrame || failed}>
-            По размеру
-          </button>
-          <button type="button" className={manualZoom === 1 ? 'viewer-tool is-active' : 'viewer-tool'}
-            aria-label="Масштаб 1:1" aria-pressed={manualZoom === 1}
-            onClick={() => setManualZoom(1)} disabled={!hasFrame || failed}>
-            1:1
-          </button>
-        </div>
-      </div>
+      {subtitle && <div className="viewer-toolbar">
+        <div className="viewer-heading"><h2>{source ? alt : 'Схема'}</h2><p>{subtitle}</p></div>
+      </div>}
       {cropMode && (
         <RegionFields
           key={selection?.join(',') ?? 'empty'}
@@ -407,8 +401,10 @@ export function DiagramViewer({
         />
       )}
       <div className="viewer-viewport">
-        <div ref={stage} className={cropMode ? 'viewer-stage is-selecting' : 'viewer-stage'}
+        <div ref={stage} className={`viewer-stage${cropMode ? ' is-selecting' : ''}${hand ? ' is-panning' : ''}`}
           tabIndex={0} role="region" aria-label="Холст схемы" onScroll={measureMinimap}
+          onPointerDown={startPan} onPointerMove={movePan} onPointerUp={endPan}
+          onPointerCancel={endPan} onLostPointerCapture={endPan}
         >
           {source && !failed ? (
             <div
@@ -438,6 +434,58 @@ export function DiagramViewer({
         </div>
         {source && loaded && hasFrame && (
           <>
+            <div className="viewer-controls viewer-dock" role="group" aria-label="Инструменты просмотра">
+              <button type="button" className="viewer-tool viewer-icon-tool" aria-label="Рука"
+                title="Перемещать схему" aria-pressed={hand} onClick={() => {
+                  cancelDrag()
+                  setSelecting(false)
+                  setHand(previous => !previous)
+                }}>
+                <ViewerIcon name="hand" />
+              </button>
+              {onSelectRegion && kind === 'raster_pixels' && (
+                <button type="button" className={cropMode ? 'viewer-tool is-active' : 'viewer-tool'}
+                  aria-pressed={cropMode} disabled={!canSelect}
+                  onClick={() => {
+                    cancelDrag()
+                    setHand(false)
+                    setSelecting(previous => !previous)
+                  }}>
+                  Выбрать область
+                </button>
+              )}
+              {onOpenCatalog && <button type="button" className="viewer-tool viewer-icon-tool"
+                aria-label="Быстрая библиотека УГО" title="Быстрая библиотека УГО" onClick={onOpenCatalog}>
+                <ViewerIcon name="catalog" />
+              </button>}
+              <div className="viewer-zoom" role="group" aria-label="Масштаб">
+                <button type="button" className="viewer-tool viewer-icon-tool" aria-label="Уменьшить масштаб"
+                  onClick={() => adjustZoom(0.8)} disabled={!hasFrame || failed || scale <= MIN_ZOOM}>
+                  −
+                </button>
+                <span className="viewer-scale" title={hasFrame ? `${width} × ${height} ${units}` : undefined}>
+                  {hasFrame && !failed ? `${Math.round(scale * 100)}%` : '-'}
+                </span>
+                <button type="button" className="viewer-tool viewer-icon-tool" aria-label="Увеличить масштаб"
+                  onClick={() => adjustZoom(1.25)} disabled={!hasFrame || failed || scale >= MAX_ZOOM}>
+                  +
+                </button>
+              </div>
+              <button type="button" className={manualZoom === null ? 'viewer-tool is-active' : 'viewer-tool'}
+                aria-pressed={manualZoom === null} onClick={showFit} disabled={!hasFrame || failed}>
+                По размеру
+              </button>
+              <button type="button" className={manualZoom === 1 ? 'viewer-tool is-active' : 'viewer-tool'}
+                aria-label="Масштаб 1:1" aria-pressed={manualZoom === 1}
+                onClick={() => setManualZoom(1)} disabled={!hasFrame || failed}>
+                1:1
+              </button>
+              {onToggleFullscreen && <button type="button" className="viewer-tool viewer-icon-tool"
+                aria-label={fullscreen ? 'Выйти из полноэкранного режима' : 'На весь экран'}
+                title={fullscreen ? 'Выйти из полноэкранного режима' : 'На весь экран'} onClick={onToggleFullscreen}>
+                <ViewerIcon name={fullscreen ? 'collapse' : 'expand'} />
+              </button>}
+            </div>
             <div className="viewer-context-tools">
               <button type="button" className="viewer-tool" ref={layerToggle} aria-expanded={layersOpen}
                 aria-controls={layersOpen ? layerPanelId : undefined} onClick={() => setLayersOpen(previous => !previous)}>

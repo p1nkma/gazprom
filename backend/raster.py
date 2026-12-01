@@ -7,7 +7,7 @@ from pathlib import Path
 from struct import error as StructError
 from uuid import UUID
 
-from PIL import Image, ImageChops, ImageColor
+from PIL import Image, ImageChops, ImageColor, ImageDraw
 
 from .audit import finish_report, make_finding
 from .contracts import (
@@ -297,7 +297,125 @@ def apply_model_observations(
     return scene.model_copy(update={"raster_candidates": candidates})
 
 
-def check_ratio(node: Node, media_type: str, source: SourceRef) -> Finding:
+HMI_COLUMN_GRAY = 160
+HMI_COLUMN_SEARCH_MARGIN = 20
+
+
+def hmi_column_mask(image: Image.Image) -> Image.Image:
+    red, green, blue = image.split()
+    table = [255 if value == HMI_COLUMN_GRAY else 0 for value in range(256)]
+    return ImageChops.darker(ImageChops.darker(red.point(table), green.point(table)), blue.point(table))
+
+
+def measure_rounded_column(image: Image.Image, candidate: Bounds) -> Bounds | None:
+    x, y, width, height = map(int, candidate)
+    margin = HMI_COLUMN_SEARCH_MARGIN
+    left, top = max(0, x - margin), max(0, y - margin)
+    right = min(image.width, x + width + margin)
+    bottom = min(image.height, y + height + margin)
+    crop = image.crop((left, top, right, bottom))
+    mask = hmi_column_mask(crop)
+    box = mask.getbbox()
+    if box is None:
+        return None
+    l, t, r, b = box
+    measured_w, measured_h = r - l, b - t
+    if (
+        l == 0 or t == 0 or r == crop.width or b == crop.height
+        or measured_w < 16 or measured_h <= measured_w
+    ):
+        return None
+    body = mask.crop(box)
+    middle = measured_h // 2
+    cross_section = body.crop((0, middle, measured_w, middle + 1)).getbbox()
+    if cross_section is None:
+        return None
+    ImageDraw.floodfill(body, (cross_section[0], middle), 128)
+    body = body.point([255 if value == 128 else 0 for value in range(256)])
+    if body.getbbox() != (0, 0, measured_w, measured_h):
+        return None
+    if body.histogram()[255] < measured_w * measured_h * 0.6:
+        return None
+    cap_step = max(1, measured_w // 16)
+    for end, direction in ((0, 1), (measured_h - 1, -1)):
+        rows = [end + offset * direction for offset in (0, cap_step, 2 * cap_step)]
+        tip, shoulder, interior = [
+            body.crop((0, row, measured_w, row + 1)).histogram()[255]
+            for row in rows
+        ]
+        if not measured_w * 0.15 <= tip <= measured_w * 0.85 or not tip < shoulder < interior:
+            return None
+    for edge_x in (0, measured_w - 1):
+        if body.crop((edge_x, 0, edge_x + 1, measured_h)).histogram()[255] < measured_h * 0.55:
+            return None
+    l, t, r, b = l + left, t + top, r + left, b + top
+    overlap = max(0, min(r, x + width) - max(l, x)) * max(0, min(b, y + height) - max(t, y))
+    union = measured_w * measured_h + width * height - overlap
+    if overlap < 0.6 * union:
+        return None
+    return l, t, measured_w, measured_h
+
+
+def find_unique_rounded_column(image: Image.Image) -> Bounds | None:
+    mask = hmi_column_mask(image)
+    x_projection, _ = mask.getprojection()
+    found = []
+    checked = 0
+    for x0, x1 in active_spans(x_projection):
+        if x1 - x0 < 16:
+            continue
+        band = mask.crop((x0, 0, x1, image.height))
+        _, y_projection = band.getprojection()
+        for y0, y1 in active_spans(y_projection):
+            if y1 - y0 <= x1 - x0:
+                continue
+            checked += 1
+            if checked > 16:
+                return None
+            if bounds := measure_rounded_column(image, (x0, y0, x1 - x0, y1 - y0)):
+                found.append(bounds)
+                if len(found) > 1:
+                    return None
+    return found[0] if found else None
+
+
+def confirm_rounded_columns(scene: Scene, image: Image.Image, artifact_id: UUID) -> Scene:
+    confirmed = list(scene.nodes)
+    seen = {node.body_bounds for node in confirmed}
+    candidates = [candidate for candidate in scene.raster_candidates if candidate.kind == "column"]
+    for candidate in candidates:
+        bounds = measure_rounded_column(image, candidate.rendered_bounds)
+        reason = "Qwen предложила область. Проверка контура выполнена по пикселям."
+        if bounds is None and len(candidates) == 1 and not seen:
+            bounds = find_unique_rounded_column(image)
+            reason = "Рамка Qwen не подтвердилась. Единственный подходящий корпус найден по пикселям."
+        if bounds is None or bounds in seen:
+            continue
+        x, y, width, height = bounds
+        words = [
+            word for word in scene.text_observations
+            if (word.evidence.confidence or 0) >= OCR_MIN_CONFIDENCE
+            and word.evidence.bbox is not None
+            and contains((x, y, width, height), word.evidence.bbox)
+        ]
+        tag = candidate.tag_raw
+        tag_verified = tag is not None and any(
+            word.text.casefold().replace("к", "k") == tag.casefold().replace("к", "k")
+            for word in words
+        )
+        confirmed.append(candidate.model_copy(update={
+            "body_bounds": bounds,
+            "rendered_bounds": bounds,
+            "tag_raw": tag if tag_verified else None,
+            "evidence": [raster_evidence(artifact_id, bounds, reason)],
+        }))
+        seen.add(bounds)
+    return scene.model_copy(update={"nodes": confirmed})
+
+
+def check_ratio(
+    node: Node, media_type: str, source: SourceRef, *, model_assisted: bool = False
+) -> Finding:
     _, _, width, height = node.body_bounds
     error = 4 if media_type == "image/jpeg" else 2
     lower = (height - error) / (width + error)
@@ -307,6 +425,13 @@ def check_ratio(node: Node, media_type: str, source: SourceRef) -> Finding:
         status = "violation"
     elif lower >= MIN_COLUMN_RATIO:
         status = "pass"
+    explanation = (
+        "Интервал измерения пересекает порог 3,0. Нужны исходный SVG или более точный растр."
+        if status == "unknown"
+        else "Корпус измерен по области заливки. Погрешность измерения учтена в границах отношения."
+    )
+    if model_assisted and node.evidence and node.evidence[0].reason:
+        explanation = f"{node.evidence[0].reason} {explanation}"
     return make_finding(
         "demo.column.min_ratio",
         status,
@@ -321,9 +446,7 @@ def check_ratio(node: Node, media_type: str, source: SourceRef) -> Finding:
             "dimension_uncertainty_px": error,
         },
         {"min_ratio": MIN_COLUMN_RATIO},
-        "Интервал измерения пересекает порог 3,0. Нужны исходный SVG или более точный растр."
-        if status == "unknown"
-        else "Корпус измерен по области заливки. Погрешность измерения учтена в границах отношения.",
+        explanation,
         source,
     )
 
@@ -419,8 +542,9 @@ def build_raster_report(
         None,
         "Расположение или полнота растрового наблюдения не подтверждены",
     )
+    candidate_ids = {candidate.id for candidate in scene.raster_candidates}
     findings = [
-        check_ratio(node, artifact.media_type, ratio_source)
+        check_ratio(node, artifact.media_type, ratio_source, model_assisted=node.id in candidate_ids)
         for node in scene.nodes
         if synthetic and node.body_bounds
     ]
@@ -508,16 +632,24 @@ def build_raster_report(
                 "OCR вернул больше кандидатов, чем позволяет лимит. Часть слов отсутствует в отчёте.",
             )
         )
+    confirmed = {node.id: node for node in scene.nodes if node.body_bounds is not None}
     for candidate in scene.raster_candidates:
+        verified = confirmed.get(candidate.id)
+        if verified and (candidate.tag_raw is None or verified.tag_raw == candidate.tag_raw):
+            continue
         findings.append(
             make_finding(
                 "demo.raster.model_candidate",
                 "unknown",
                 [candidate.id],
-                candidate.evidence,
+                verified.evidence if verified else candidate.evidence,
                 {"kind": candidate.kind, "tag": candidate.tag_raw},
                 {"independent_confirmation": True},
-                "Визуальная модель предложила кандидата. Его тип, тег и геометрия требуют подтверждения.",
+                (
+                    "Контур корпуса подтверждён. Позиционная метка Qwen требует проверки."
+                    if verified
+                    else "Визуальная модель предложила кандидата. Его тип, тег и геометрия требуют подтверждения."
+                ),
             )
         )
     if model_issue:

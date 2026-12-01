@@ -329,7 +329,7 @@ def extract_intent(
     answers: list[str],
     settings: ModelSettings,
 ) -> Intent | Clarification:
-    if settings.provider == "yandex":
+    if settings.cloud_mode:
         content = {"text": text, "answers": answers}
         payload = infer_structured(
             settings,
@@ -358,10 +358,10 @@ def extract_intent(
             unresolved=payload.unresolved,
         )
     except (KeyError, ValueError):
-        status = 502 if settings.provider == "yandex" else 422
+        status = 502 if settings.cloud_mode else 422
         code = (
             "invalid_model_output"
-            if settings.provider == "yandex"
+            if settings.cloud_mode
             else "invalid_intent"
         )
         raise ApiError(

@@ -85,7 +85,7 @@ class Intent(Contract):
     revision: int = Field(1, ge=1)
     chat_id: UUID | None = None
     source_message_ids: list[UUID] = Field(default_factory=list)
-    source: Literal["structured_fixture", "demo_parser", "yandex"]
+    source: Literal["structured_fixture", "demo_parser", "yandex", "polza"]
     text: str
     objects: list[IntentObject] = Field(max_length=20)
     links: list[IntentLink | IntentFlow] = Field(max_length=40)

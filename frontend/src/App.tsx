@@ -768,6 +768,8 @@ function App() {
               onSelectRegion={canCrop ? setRegion : undefined}
               onOpenProperties={() => showInspector("sheet")}
               onOpenCatalog={() => setQuickCatalog((value) => !value)}
+              fullscreen={fullscreen}
+              onToggleFullscreen={() => setFullscreen((value) => !value)}
               alt={filename}
             />
             </>}

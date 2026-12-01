@@ -231,7 +231,7 @@ export interface VersionComparison extends Contract {
 }
 
 export interface RuntimeSettings extends Contract {
-  model_provider: "demo_parser" | "yandex";
+  model_provider: "demo_parser" | "yandex" | "polza";
   cloud_mode: boolean;
   model_name: string | null;
   model_available: boolean;

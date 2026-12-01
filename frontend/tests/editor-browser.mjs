@@ -144,6 +144,18 @@ try {
 
   await upload(resolve("../fixtures/demo-1/column-100x40.svg"), "Учебный файл");
   await page.getByText("Просмотр и аудит сохранённой схемы", { exact: true }).waitFor();
+  const viewerTools = page.getByRole("group", { name: "Инструменты просмотра", exact: true });
+  await viewerTools.waitFor();
+  assert.equal(await page.getByRole("group", { name: "Инструменты редактирования" }).count(), 0);
+  assert.equal(await viewerTools.getByRole("button", { name: "Выбрать область" }).count(), 0);
+  await viewerTools.getByRole("button", { name: "Быстрая библиотека УГО" }).click();
+  await catalog.waitFor();
+  await catalog.getByRole("button", { name: "Закрыть библиотеку", exact: true }).click();
+  await page.locator(".workspace-sidebar").getByRole("button", { name: "Редактируемый лист", exact: true }).click();
+  await page.getByRole("group", { name: "Инструменты редактирования" }).waitFor();
+  assert.equal(await viewerTools.count(), 0);
+  await page.locator(".workspace-sidebar").getByRole("button", { name: "column-100x40.svg", exact: true }).click();
+  await viewerTools.waitFor();
   const job = await submit("Проверь схему и предложи исправления", "audit");
   const patchId = job.result_refs.find((ref) => ref.kind === "patch").id;
   await assistant.getByRole("button", { name: "Предпросмотр", exact: true }).click();
@@ -171,6 +183,46 @@ try {
   if (process.env.CASE8_ORIGINAL_PNG) {
     await nav.getByRole("button", { name: "Проекты", exact: true }).click();
     await upload(process.env.CASE8_ORIGINAL_PNG, "Исходный PNG");
+    const viewerTools = page.getByRole("group", { name: "Инструменты просмотра", exact: true });
+    await viewerTools.waitFor();
+    assert.equal(await page.getByRole("group", { name: "Инструменты редактирования" }).count(), 0);
+    const viewer = page.getByRole("region", { name: "Просмотр схемы" });
+    const [viewport, dock] = await Promise.all([viewer.boundingBox(), viewerTools.boundingBox()]);
+    assert.ok(Math.abs((dock.x + dock.width / 2) - (viewport.x + viewport.width / 2)) < 3);
+    assert.ok(viewport.y + viewport.height - (dock.y + dock.height) < 40);
+
+    await viewerTools.getByRole("button", { name: "На весь экран" }).click();
+    assert.equal(await assistant.isVisible(), false);
+    await viewerTools.getByRole("button", { name: "Выйти из полноэкранного режима" }).click();
+    assert.equal(await assistant.isVisible(), true);
+
+    await viewerTools.getByRole("button", { name: "Рука", exact: true }).click();
+    assert.equal(await viewerTools.getByRole("button", { name: "Рука", exact: true }).getAttribute("aria-pressed"), "true");
+    const stage = viewer.getByRole("region", { name: "Холст схемы" });
+    for (let index = 0; index < 7; index++) {
+      await viewerTools.getByRole("button", { name: "Увеличить масштаб" }).click();
+      if (await stage.evaluate((element) => element.scrollWidth > element.clientWidth + 40)) break;
+    }
+    const beforePan = await stage.evaluate((element) => element.scrollLeft);
+    const frame = await stage.boundingBox();
+    await page.mouse.move(frame.x + frame.width / 2, frame.y + frame.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(frame.x + frame.width / 2 - 60, frame.y + frame.height / 2, { steps: 4 });
+    await page.mouse.up();
+    assert.ok((await stage.evaluate((element) => element.scrollLeft)) > beforePan);
+    await viewerTools.getByRole("button", { name: "По размеру" }).click();
+    await viewerTools.getByRole("button", { name: "Выбрать область" }).click();
+    assert.equal(await viewerTools.getByRole("button", { name: "Рука", exact: true }).getAttribute("aria-pressed"), "false");
+    assert.equal(await viewer.getByRole("group", { name: "Область в пикселях исходного PNG" }).isVisible(), true);
+    await viewerTools.getByRole("button", { name: "Выбрать область" }).click();
+
+    await page.locator(".workspace-sidebar").getByRole("button", { name: "Редактируемый лист", exact: true }).click();
+    await page.getByRole("group", { name: "Инструменты редактирования" }).waitFor();
+    assert.equal(await viewerTools.count(), 0);
+    await page.locator(".workspace-sidebar").getByRole("button", { name: basename(process.env.CASE8_ORIGINAL_PNG), exact: true }).click();
+    await viewerTools.waitFor();
+    assert.equal(await page.getByRole("group", { name: "Инструменты редактирования" }).count(), 0);
+
     const png = await submit("Проверь схему", "audit");
     const reportId = png.result_refs.find((ref) => ref.kind === "report").id;
     const report = await (await page.request.get(`/api/v1/reports/${reportId}`)).json();

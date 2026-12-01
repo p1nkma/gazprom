@@ -1,0 +1,212 @@
+{
+  "results": [
+    {
+      "name": "control",
+      "job_id": "fab7cd21-aa03-4856-bb17-d3eb5a884e7f",
+      "report_id": "6a43ad15-6b5f-4ee8-a4b6-483f0b9f5019",
+      "status": "partial",
+      "ratio": [
+        {
+          "id": "demo.column.min_ratio:raster-model-1",
+          "rule_id": "demo.column.min_ratio",
+          "status": "pass",
+          "severity": null,
+          "severity_source": null,
+          "target_ids": [
+            "raster-model-1"
+          ],
+          "evidence": [
+            {
+              "artifact_id": "ce3f2a8f-c573-435d-8a27-12e650494845",
+              "coordinate_space": "raster_pixels",
+              "svg_element_id": null,
+              "bbox": [
+                176,
+                61,
+                84,
+                290
+              ],
+              "reason": "Qwen предложила область. Проверка контура выполнена по пикселям.",
+              "confidence": null
+            }
+          ],
+          "actual": {
+            "width": 84,
+            "height": 290,
+            "ratio": 3.4523809523809526,
+            "ratio_lower": 3.3488372093023258,
+            "ratio_upper": 3.5609756097560976,
+            "dimension_uncertainty_px": 2
+          },
+          "expected": {
+            "min_ratio": 3
+          },
+          "source_ref": {
+            "kind": "case_slide",
+            "document": "Слайд кейса №8 «ИИ-ассистент проектирования и аудита мнемосхем АСУТП»",
+            "page": 12,
+            "clause": "1",
+            "href": "/api/v1/sources/case-8-slide-12"
+          },
+          "explanation": "Qwen предложила область. Проверка контура выполнена по пикселям. Корпус измерен по области заливки. Погрешность измерения учтена в границах отношения."
+        }
+      ],
+      "other": [
+        {
+          "id": "demo.raster.model_candidate:raster-model-1",
+          "rule_id": "demo.raster.model_candidate",
+          "status": "unknown",
+          "severity": null,
+          "severity_source": null,
+          "target_ids": [
+            "raster-model-1"
+          ],
+          "evidence": [
+            {
+              "artifact_id": "ce3f2a8f-c573-435d-8a27-12e650494845",
+              "coordinate_space": "raster_pixels",
+              "svg_element_id": null,
+              "bbox": [
+                176,
+                61,
+                84,
+                290
+              ],
+              "reason": "Qwen предложила область. Проверка контура выполнена по пикселям.",
+              "confidence": null
+            }
+          ],
+          "actual": {
+            "kind": "column",
+            "tag": "K-901"
+          },
+          "expected": {
+            "independent_confirmation": true
+          },
+          "source_ref": {
+            "kind": "team_demo",
+            "document": "Учебный профиль demo-1",
+            "page": null,
+            "clause": null,
+            "href": null
+          },
+          "explanation": "Контур корпуса подтверждён. Позиционная метка Qwen требует проверки."
+        }
+      ],
+      "model_call": {
+        "id": "gen_2239104709397450753",
+        "elapsed_ms": 13613,
+        "total_tokens": 783
+      }
+    },
+    {
+      "name": "defect",
+      "job_id": "7911eb36-2126-405a-8884-116a1ed2bd7e",
+      "report_id": "b75dda54-3fc6-4157-91f6-bb4ce5c21410",
+      "status": "completed",
+      "ratio": [
+        {
+          "id": "demo.column.min_ratio:raster-model-1",
+          "rule_id": "demo.column.min_ratio",
+          "status": "violation",
+          "severity": "major",
+          "severity_source": "team_demo",
+          "target_ids": [
+            "raster-model-1"
+          ],
+          "evidence": [
+            {
+              "artifact_id": "ca87003e-40ba-44f8-a333-72d1b9c97701",
+              "coordinate_space": "raster_pixels",
+              "svg_element_id": null,
+              "bbox": [
+                149,
+                103,
+                94,
+                226
+              ],
+              "reason": "Qwen предложила область. Проверка контура выполнена по пикселям.",
+              "confidence": null
+            }
+          ],
+          "actual": {
+            "width": 94,
+            "height": 226,
+            "ratio": 2.404255319148936,
+            "ratio_lower": 2.3333333333333335,
+            "ratio_upper": 2.4782608695652173,
+            "dimension_uncertainty_px": 2
+          },
+          "expected": {
+            "min_ratio": 3
+          },
+          "source_ref": {
+            "kind": "case_slide",
+            "document": "Слайд кейса №8 «ИИ-ассистент проектирования и аудита мнемосхем АСУТП»",
+            "page": 12,
+            "clause": "1",
+            "href": "/api/v1/sources/case-8-slide-12"
+          },
+          "explanation": "Qwen предложила область. Проверка контура выполнена по пикселям. Корпус измерен по области заливки. Погрешность измерения учтена в границах отношения."
+        }
+      ],
+      "other": [
+        {
+          "id": "demo.raster.model_candidate:raster-model-1",
+          "rule_id": "demo.raster.model_candidate",
+          "status": "unknown",
+          "severity": null,
+          "severity_source": null,
+          "target_ids": [
+            "raster-model-1"
+          ],
+          "evidence": [
+            {
+              "artifact_id": "ca87003e-40ba-44f8-a333-72d1b9c97701",
+              "coordinate_space": "raster_pixels",
+              "svg_element_id": null,
+              "bbox": [
+                149,
+                103,
+                94,
+                226
+              ],
+              "reason": "Qwen предложила область. Проверка контура выполнена по пикселям.",
+              "confidence": null
+            }
+          ],
+          "actual": {
+            "kind": "column",
+            "tag": "K-902"
+          },
+          "expected": {
+            "independent_confirmation": true
+          },
+          "source_ref": {
+            "kind": "team_demo",
+            "document": "Учебный профиль demo-1",
+            "page": null,
+            "clause": null,
+            "href": null
+          },
+          "explanation": "Контур корпуса подтверждён. Позиционная метка Qwen требует проверки."
+        }
+      ],
+      "model_call": {
+        "id": "gen_2239104735998775297",
+        "elapsed_ms": 5629,
+        "total_tokens": 784
+      }
+    }
+  ],
+  "errors": [],
+  "model": "qwen/qwen3.8-flash",
+  "input_provenance": "synthetic",
+  "browser_operations": [
+    "upload",
+    "assistant command",
+    "view report",
+    "locate finding on original",
+    "validate HTML export"
+  ]
+}

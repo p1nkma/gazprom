@@ -287,7 +287,7 @@ def workspace_router(
         cfg = worker.settings
         return RuntimeSettings(
             model_provider=cfg.provider,
-            cloud_mode=cfg.provider == "yandex",
+            cloud_mode=cfg.cloud_mode,
             model_name=cfg.model_name,
             model_available=cfg.available,
             synthetic_only=not cfg.real_png_allowed,

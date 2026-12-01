@@ -258,7 +258,7 @@ export function SettingsPanel({ settings, theme, onThemeChange, preferences, onP
           {settings ? <dl className="settings-facts">
             <div className="settings-row"><dt>Режим обработки</dt><dd>{settings.cloud_mode ? "Облачный" : "Локальный"}</dd></div>
             <div className="settings-row">
-              <dt>Провайдер</dt><dd>{settings.model_provider === "yandex" ? "Yandex Cloud" : "Учебный парсер"}</dd>
+              <dt>Провайдер</dt><dd>{({ demo_parser: "Учебный парсер", yandex: "Yandex Cloud", polza: "Polza.ai" })[settings.model_provider]}</dd>
             </div>
             {settings.model_name && <div className="settings-row"><dt>Модель</dt><dd>{settings.model_name}</dd></div>}
             <div className="settings-row">

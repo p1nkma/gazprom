@@ -1,6 +1,8 @@
 import json
 import os
 import time
+from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -8,10 +10,17 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
 
 from backend.api import create_app
+from backend.contracts import Scene
 from backend.errors import ApiError
 from backend.model import RasterObservation
+from backend.raster import (
+    apply_model_observations,
+    confirm_rounded_columns,
+    measure_rounded_column,
+)
 from backend.store import Store
 from tools.audit_acceptance import evaluate, samples
 
@@ -176,6 +185,96 @@ class BackendAcceptanceTests(TestCase):
             self.assertEqual(self.ref(second, "version"), version_id)
             self.assertTrue(all(call.args[1] == source for call in model.call_args_list))
             self.assertEqual(model.call_count, 2)
+
+    def test_cloud_worker_blocks_an_indexed_original_marked_synthetic(self):
+        image = (FIXTURES / "audit/qwen/column-control.png").read_bytes()
+        index = Path(self.directory) / "archive-index.json"
+        index.write_text(json.dumps({"schema_version": 1, "screens": [{
+            "sha256": sha256(image).hexdigest(),
+            "path": "archive/original.png",
+            "title": "Колонна",
+            "figure": "Рисунок 1",
+            "match": "bytes",
+            "catalog_path": "archive/ASUTP.docx",
+        }]}))
+        with patch("backend.model.urlopen") as post, self.client(
+            CASE8_MODEL_PROVIDER="polza", POLZA_API_KEY="test-key",
+            CASE8_SCADA_INDEX=str(index),
+        ) as client:
+            _, chat = self.open_workspace(client)
+            version = self.post(client, f"chats/{chat}/uploads", 201,
+                                files={"file": ("renamed.png", image, "image/png")},
+                                data={"synthetic": "true"})["version"]["id"]
+            queued = self.post(client, f"chats/{chat}/commands", 202, json={
+                "version_id": version, "text": "Проверь пропорции корпуса", "synthetic": True,
+            })
+            job = self.job(client, queued["job_id"])
+            self.assertEqual(job["status"], "failed")
+            self.assertEqual(job["error"]["code"], "synthetic_required")
+            post.assert_not_called()
+
+    def test_unreliable_model_box_recovers_only_a_unique_pixel_contour(self):
+        image = Image.new("RGB", (480, 460), "#bebec3")
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle((176, 61, 259, 350), radius=27, fill="#a0a0a0")
+        artifact = uuid4()
+        scene = apply_model_observations(
+            Scene(viewport=(0, 0, 480, 460), nodes=[], edges=[]),
+            [RasterObservation(kind="column", tag="K-901", bbox=(328, 56, 124, 320))],
+            artifact,
+        )
+        confirmed, = confirm_rounded_columns(scene, image, artifact).nodes
+        self.assertEqual(confirmed.body_bounds, (176, 61, 84, 290))
+        self.assertIsNone(confirmed.tag_raw)
+        draw.rounded_rectangle((41, 85, 115, 370), radius=25, fill="#a0a0a0")
+        self.assertEqual(confirm_rounded_columns(scene, image, artifact).nodes, [])
+
+    def test_detached_gray_marks_do_not_extend_the_column(self):
+        image = Image.new("RGB", (200, 260), "#bebec3")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((70, 60, 120, 209), fill="#a0a0a0")
+        draw.rectangle((92, 48, 96, 50), fill="#a0a0a0")
+        draw.rectangle((92, 220, 96, 222), fill="#a0a0a0")
+        self.assertIsNone(measure_rounded_column(image, (69, 47, 53, 177)))
+
+    def test_assistant_measures_pixels_after_qwen_localizes_the_column(self):
+        image = Image.new("RGB", (480, 460), "#bebec3")
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle((176, 61, 259, 350), radius=27, fill="#a0a0a0")
+        draw.rectangle((184, 142, 249, 162), fill="#ddd", outline="#00efff")
+        stream = BytesIO()
+        image.save(stream, format="PNG")
+        answer = {"observations": [{"kind": "column", "tag": None, "bbox": [162, 59, 98, 293]}]}
+        envelope = {"id": "test-run", "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}
+        with patch("backend.model.urlopen") as post, self.client(
+            CASE8_MODEL_PROVIDER="polza", POLZA_API_KEY="test-key"
+        ) as client:
+            post.return_value.__enter__.return_value = BytesIO(json.dumps(envelope).encode())
+            self.assertEqual(client.get("settings").json()["model_name"], "qwen/qwen3.8-flash")
+            _, chat = self.open_workspace(client)
+            files = {"file": ("column.png", stream.getvalue(), "image/png")}
+            response = client.post(f"chats/{chat}/uploads", files=files, data={"synthetic": "false"},
+                                   headers={"Idempotency-Key": "non-synthetic"})
+            self.assertEqual(response.status_code, 400, response.text)
+            post.assert_not_called()
+            version = self.post(client, f"chats/{chat}/uploads", 201, files=files,
+                                data={"synthetic": "true"})["version"]["id"]
+            queued = self.post(client, f"chats/{chat}/commands", 202, json={
+                "version_id": version, "text": "Проверь пропорции корпуса", "synthetic": True,
+            })
+            job = self.job(client, queued["job_id"])
+            report = client.get(f"reports/{self.ref(job, 'report')}").json()
+            finding, = [f for f in report["findings"] if f["rule_id"] == "demo.column.min_ratio"]
+            self.assertEqual(finding["status"], "pass")
+            self.assertEqual(finding["evidence"][0]["bbox"], [176, 61, 84, 290])
+            self.assertAlmostEqual(finding["actual"]["ratio"], 290 / 84)
+            request, = post.call_args.args
+            self.assertEqual(request.full_url, "https://polza.ai/api/v1/chat/completions")
+            sent = json.loads(request.data)
+            self.assertEqual(sent["model"], "qwen/qwen3.8-flash")
+            self.assertEqual(sent["provider"]["allow_fallbacks"], False)
+            self.assertTrue(sent["messages"][1]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,"))
+            self.assertEqual(post.call_count, 1)
 
     def test_catalog_lists_only_available_demo_symbols(self):
         with self.client() as client:
