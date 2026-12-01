@@ -67,7 +67,15 @@
 .object-canvas-port.is-incompatible { stroke: #77766a; opacity: .43; }
 .object-canvas-port.is-source, .object-canvas-port:focus-visible, .object-canvas-port:hover { fill: #6b754f; stroke: #465032; opacity: 1; }
 .object-canvas-link-preview { fill: none; stroke: #6b754f; stroke-width: 1.5px; stroke-dasharray: 4 3; pointer-events: none; }
-.object-canvas-evidence { fill: #d9534f18; stroke: var(--danger); stroke-width: 2px; pointer-events: none; }
+.object-canvas-evidence {
+  fill: #d9534f12;
+  stroke: #d9534f88;
+  stroke-width: 1.5px;
+  pointer-events: none;
+  transition: fill 120ms ease, stroke 120ms ease, stroke-width 120ms ease;
+}
+.object-canvas-evidence.is-selected { fill: #d9534f1a; stroke: var(--danger); stroke-width: 2px; }
+.object-canvas-evidence.is-hovered { fill: #d9534f36; stroke: var(--danger); stroke-width: 3px; }
 .object-canvas-marquee {
   position: absolute;
   pointer-events: none;
@@ -100,6 +108,14 @@
   padding: 0;
   font-size: 17px;
   line-height: 1;
+}
+.object-canvas-view-tools button.object-canvas-zoom-reset {
+  width: auto;
+  min-width: 44px;
+  padding-inline: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .object-canvas-scale {
   min-width: 3.35em;
@@ -155,7 +171,37 @@
   overflow-wrap: anywhere;
 }
 .object-canvas-status[role="alert"] { color: var(--danger-text); background: var(--danger-quiet); }
-.object-canvas-minimap { right: 12px; bottom: 14px; width: 132px; padding: 5px; }
+.object-canvas-minimap {
+  right: 12px;
+  bottom: 14px;
+  width: calc(var(--minimap-width, 200px) + 10px);
+  max-width: calc(100% - 24px);
+  padding: 5px;
+}
+.object-canvas-minimap-resize {
+  position: absolute;
+  top: -3px;
+  left: -3px;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: nwse-resize;
+}
+.object-canvas-minimap-resize::after {
+  content: '';
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  width: 6px;
+  height: 6px;
+  border-top: 2px solid var(--muted);
+  border-left: 2px solid var(--muted);
+  border-top-left-radius: 2px;
+  opacity: .75;
+}
+.object-canvas-minimap-resize:hover::after { opacity: 1; border-color: var(--ink); }
 .object-canvas-minimap-toggle {
   display: flex;
   width: 100%;
@@ -167,11 +213,20 @@
   font-size: 11px;
 }
 .object-canvas-minimap-toggle span:last-child { padding-inline-start: 4px; font-size: 15px; line-height: 1; }
-.object-canvas-minimap-image { display: block; width: 100%; height: 72px; background: var(--mat); border-radius: 3px; overflow: hidden; cursor: grab; touch-action: none; }
-.object-canvas-minimap-image:active { cursor: grabbing; }
+.object-canvas-minimap-image {
+  display: block;
+  width: 100%;
+  height: calc(var(--minimap-width, 200px) * 0.65);
+  background: var(--mat);
+  border-radius: 3px;
+  overflow: hidden;
+  cursor: crosshair;
+  touch-action: none;
+}
 .object-canvas-minimap-image polyline { stroke-width: .65px; }
 .object-canvas-minimap-paper { fill: var(--artboard, #fff); }
-.object-canvas-minimap-visible { fill: #84936329; stroke: #697651; stroke-width: 1.2px; }
+.object-canvas-minimap-visible { fill: #84936329; stroke: #697651; stroke-width: 1.2px; cursor: grab; }
+.object-canvas-minimap-visible:active { cursor: grabbing; }
 .object-canvas-tag-editor {
   z-index: 3;
   left: 50%;
@@ -217,8 +272,8 @@
   .object-canvas-save-actions { top: 52px; right: 8px; }
   .object-canvas-status { left: 8px; }
   .object-canvas-save.button { min-height: 32px; }
-  .object-canvas-minimap { right: 8px; bottom: 65px; width: 104px; }
-  .object-canvas-minimap-image { height: 54px; }
+  .object-canvas-minimap { right: 8px; bottom: 65px; width: min(calc(var(--minimap-width, 160px) + 10px), calc(100% - 16px)); }
+  .object-canvas-minimap-image { height: 96px; }
   .object-canvas-toolbar { bottom: 10px; }
   .object-canvas-toolbar button { width: 31px; min-height: 32px; }
   .object-canvas-context { bottom: 57px; }

@@ -272,6 +272,117 @@ try {
   assert.ok((await editor.locator(".object-canvas-junction").count()) >= 1);
   console.log("Соединения: hover-порты, drag-соединение, перегибы, ветвление, стили, перенос и сохранение.");
 
+  const viewTools = page.getByRole("group", { name: "Вид схемы" });
+  const scaleBadge = viewTools.locator(".object-canvas-scale");
+  const minimapImage = page.locator(".object-canvas-minimap-image");
+  const minimapFrame = page.locator(".object-canvas-minimap-visible");
+  const initialMinimap = await minimapImage.boundingBox();
+  assert.ok(initialMinimap && Math.abs(initialMinimap.width - 200) <= 4 && Math.abs(initialMinimap.height - 130) <= 4);
+
+  await viewTools.getByRole("button", { name: "Масштаб 100%", exact: true }).click();
+  assert.equal((await scaleBadge.textContent()).trim(), "100%");
+  await viewTools.getByRole("button", { name: "Увеличить масштаб", exact: true }).click();
+  assert.equal((await scaleBadge.textContent()).trim(), "110%");
+  await viewTools.getByRole("button", { name: "Уменьшить масштаб", exact: true }).click();
+  assert.equal((await scaleBadge.textContent()).trim(), "100%");
+
+  const editorBox = await editor.boundingBox();
+  assert.ok(editorBox);
+  await page.mouse.move(editorBox.x + editorBox.width * 0.65, editorBox.y + editorBox.height * 0.45);
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -180);
+  await page.keyboard.up("Control");
+  assert.notEqual((await scaleBadge.textContent()).trim(), "100%");
+  await button("Показать весь лист").click();
+
+  const resizeHandle = page.getByRole("button", { name: "Изменить размер мини-карты", exact: true });
+  const resizeBox = await resizeHandle.boundingBox();
+  assert.ok(resizeBox);
+  await page.mouse.move(resizeBox.x + resizeBox.width / 2, resizeBox.y + resizeBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(resizeBox.x + resizeBox.width / 2 - 48, resizeBox.y + resizeBox.height / 2 - 31, { steps: 5 });
+  await page.mouse.up();
+  const resizedMinimap = await minimapImage.boundingBox();
+  assert.ok(resizedMinimap && resizedMinimap.width >= initialMinimap.width + 35);
+
+  await viewTools.getByRole("button", { name: "Масштаб 100%", exact: true }).click();
+  for (let i = 0; i < 4; i++) await viewTools.getByRole("button", { name: "Увеличить масштаб", exact: true }).click();
+  const minimapRect = await minimapImage.boundingBox();
+  const frameBeforePan = await minimapFrame.boundingBox();
+  assert.ok(minimapRect && frameBeforePan);
+  await page.mouse.click(minimapRect.x + 12, minimapRect.y + 12);
+  const frameAfterPan = await minimapFrame.boundingBox();
+  assert.ok(frameAfterPan && (Math.abs(frameAfterPan.x - frameBeforePan.x) > 4 || Math.abs(frameAfterPan.y - frameBeforePan.y) > 4));
+  await page.mouse.move(frameAfterPan.x + frameAfterPan.width / 2, frameAfterPan.y + frameAfterPan.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(frameAfterPan.x + frameAfterPan.width / 2 + 28, frameAfterPan.y + frameAfterPan.height / 2 + 18, { steps: 5 });
+  await page.mouse.up();
+  const frameAfterDrag = await minimapFrame.boundingBox();
+  assert.ok(frameAfterDrag && frameAfterDrag.x > frameAfterPan.x + 8 && frameAfterDrag.y > frameAfterPan.y + 5);
+
+  await page.getByRole("button", { name: "Свернуть мини-карту", exact: true }).click();
+  assert.equal(await minimapImage.count(), 0);
+  await page.getByRole("button", { name: "Развернуть мини-карту", exact: true }).click();
+  assert.equal(await minimapImage.count(), 1);
+
+  const createdLarge = page.waitForResponse((response) => response.request().method() === "POST" && /\/projects\/[^/]+\/editor$/.test(response.url()));
+  await button("Новый лист").click();
+  await create("Название листа", "Большой лист");
+  const largeDoc = await (await createdLarge).json();
+  const largeSave = await page.request.post(`/api/v1/documents/${largeDoc.document_id}/editor`, {
+    headers: { "Idempotency-Key": `large-sheet-${testRun}` },
+    data: {
+      expected_version_id: largeDoc.id,
+      graph: {
+        viewport: [0, 0, 20000, 12000],
+        nodes: [
+          { id: "big-col", kind: "column", x: 1200, y: 1400, width: 600, height: 1200, tag: "K-1" },
+          { id: "big-pump", kind: "pump", x: 16800, y: 9200, width: 600, height: 600, tag: "P-1" },
+        ],
+        edges: [],
+      },
+    },
+  });
+  assert.equal(largeSave.status(), 201, await largeSave.text());
+  await page.reload();
+  await page.locator(".workspace-sidebar").getByRole("button", { name: "Большой лист", exact: true }).click();
+  await editor.waitFor();
+  await editor.locator('[data-node-id="big-col"]').waitFor();
+  await viewTools.getByRole("button", { name: "Показать весь лист", exact: true }).click();
+  const largeScaleText = (await scaleBadge.textContent()).trim();
+  assert.notEqual(largeScaleText, "0%");
+  await viewTools.getByRole("button", { name: "Масштаб 100%", exact: true }).click();
+  const tinyFrameBox = await minimapFrame.boundingBox();
+  assert.ok(tinyFrameBox && tinyFrameBox.width >= 4 && tinyFrameBox.height >= 4);
+
+  const largeAudit = await submit("Проверь схему", "audit");
+  const largeReportId = largeAudit.result_refs.find((ref) => ref.kind === "report").id;
+  const largeReport = await (await page.request.get(`/api/v1/reports/${largeReportId}`)).json();
+  const hoveredFinding = largeReport.findings.find((item) => (item.status === "violation" || item.status === "unknown") && item.evidence.some((ev) => ev.bbox !== null));
+  assert.ok(hoveredFinding, `Expected finding with bbox, got ${JSON.stringify(largeReport.findings)}`);
+  const cardButton = assistant.locator(`.conversation-finding[data-finding-id="${hoveredFinding.id}"]`).first();
+  await cardButton.waitFor();
+  await cardButton.hover();
+  assert.equal(await editor.locator(`.object-canvas-evidence[data-finding-id="${hoveredFinding.id}"]`).getAttribute("data-hovered"), "true");
+  assert.equal(await minimapImage.locator(`.object-canvas-evidence[data-finding-id="${hoveredFinding.id}"]`).getAttribute("data-hovered"), "true");
+  const miniBox = await minimapImage.locator(`.object-canvas-evidence[data-finding-id="${hoveredFinding.id}"]`).boundingBox();
+  assert.ok(miniBox);
+  await page.mouse.move(miniBox.x + miniBox.width / 2, miniBox.y + miniBox.height / 2);
+  assert.equal(await cardButton.getAttribute("data-hovered"), "true");
+  assert.equal(await editor.locator(`.object-canvas-evidence[data-finding-id="${hoveredFinding.id}"]`).getAttribute("data-hovered"), "true");
+  await page.mouse.move(10, 10);
+  assert.equal(await cardButton.getAttribute("data-hovered"), null);
+  await cardButton.click();
+  await viewTools.getByRole("button", { name: "Показать область замечания", exact: true }).click();
+  const canvasBox = await editor.locator(`.object-canvas-evidence[data-finding-id="${hoveredFinding.id}"]`).boundingBox();
+  assert.ok(canvasBox);
+  await page.mouse.move(canvasBox.x + canvasBox.width / 2, canvasBox.y + canvasBox.height / 2);
+  assert.equal(await cardButton.getAttribute("data-hovered"), "true");
+  assert.equal(await minimapImage.locator(`.object-canvas-evidence[data-finding-id="${hoveredFinding.id}"]`).getAttribute("data-hovered"), "true");
+  await page.mouse.move(10, 10);
+  assert.equal(await cardButton.getAttribute("data-hovered"), null);
+  console.log("Масштаб и мини-карта: шаги, 100%, Fit, resize, drag-рамка, крупная схема и sync-hover.");
+
   await upload(resolve("../fixtures/demo-1/column-100x40.svg"), "Учебный файл");
   await page.getByText("Просмотр и аудит сохранённой схемы", { exact: true }).waitFor();
   const viewerTools = page.getByRole("group", { name: "Инструменты просмотра", exact: true });

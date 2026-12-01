@@ -10,6 +10,7 @@ export interface AssistantConversationProps {
   report?: AuditReport;
   patch?: Patch;
   findingId?: string;
+  hoveredFindingId?: string | null;
   pending: boolean;
   working: boolean;
   cloudMode?: boolean;
@@ -18,6 +19,7 @@ export interface AssistantConversationProps {
   onAnswer: (text: string) => void;
   onOpenReference: (kind: "report" | "version", id: string) => void;
   onSelectFinding: (id: string) => void;
+  onHoverFinding?: (id: string | null) => void;
   onPreviewPatch: () => void;
   patchPreview: boolean;
   onApplyPatch: () => void;
@@ -124,7 +126,9 @@ function FindingDetail({ finding, onLocate }: { finding: Finding; onLocate?: () 
 
 interface ReportActions {
   findingId?: string;
+  hoveredFindingId?: string | null;
   onSelectFinding: (id: string) => void;
+  onHoverFinding?: (id: string | null) => void;
   onOpenHtml: () => void;
   onLocateFinding?: () => void;
 }
@@ -166,12 +170,19 @@ function ReportCard({ report, reportId, onOpen, active }: {
         </select>
       </label>
       {findings.length > 0 ? <ul className="conversation-findings">
-        {findings.map((item, index) => <li key={`${item.id}-${index}`}>
-          <button type="button" className="conversation-finding" data-status={item.status} aria-pressed={activeFinding?.id === item.id} onClick={() => active.onSelectFinding(item.id)}>
-            <span>{findingName(item)}</span><small>{statusNames[item.status]}</small>
-          </button>
-          {activeFinding?.id === item.id && <FindingDetail finding={item} onLocate={active.onLocateFinding} />}
-        </li>)}
+        {findings.map((item, index) => {
+          const hovered = active.hoveredFindingId === item.id;
+          return <li key={`${item.id}-${index}`}>
+            <button type="button" className={`conversation-finding${hovered ? " is-hovered" : ""}`} data-finding-id={item.id}
+              data-status={item.status} data-hovered={hovered ? "true" : undefined} aria-pressed={activeFinding?.id === item.id}
+              onClick={() => active.onSelectFinding(item.id)}
+              onMouseEnter={() => active.onHoverFinding?.(item.id)}
+              onMouseLeave={() => active.onHoverFinding?.(null)}>
+              <span>{findingName(item)}</span><small>{statusNames[item.status]}</small>
+            </button>
+            {activeFinding?.id === item.id && <FindingDetail finding={item} onLocate={active.onLocateFinding} />}
+          </li>;
+        })}
       </ul> : <p className="conversation-muted">Для этого фильтра нет наблюдений.</p>}
       {activeFinding && !findings.includes(activeFinding) && <FindingDetail finding={activeFinding} onLocate={active.onLocateFinding} />}
       {hasOcrLimit && <p className="conversation-muted">Чтобы проверить участок листа, выделите его на схеме и отправьте запрос на проверку фрагмента.</p>}
@@ -221,8 +232,8 @@ function PatchCard({ patch, controls }: { patch: Patch; controls: AssistantConve
 
 export function AssistantConversation(props: AssistantConversationProps) {
   const {
-    chat, jobs, filename, version, report, patch, findingId, pending, working, cloudMode, mode, note,
-    onSend, onAnswer, onOpenReference, onSelectFinding, onOpenHtml, onOpenSheet, onAttach,
+    chat, jobs, filename, version, report, patch, findingId, hoveredFindingId, pending, working, cloudMode, mode, note,
+    onSend, onAnswer, onOpenReference, onSelectFinding, onHoverFinding, onOpenHtml, onOpenSheet, onAttach,
     contextLabel, contextActions, onLocateFinding, onRetryJob, onCancelJob, onSelectPatch,
   } = props;
   const [draft, setDraft] = useState({ chatId: chat?.id, text: "" });
@@ -294,7 +305,7 @@ export function AssistantConversation(props: AssistantConversationProps) {
     submit(draftText);
   }
 
-  const activeReportActions = { findingId, onSelectFinding, onOpenHtml, onLocateFinding };
+  const activeReportActions = { findingId, hoveredFindingId, onSelectFinding, onHoverFinding, onOpenHtml, onLocateFinding };
   const renderedActiveReport = report && <div id={activeReportId} tabIndex={-1} className="conversation-report-anchor">
     <ReportCard key={report.id} report={report} reportId={report.id} onOpen={() => onOpenReference("report", report.id)} active={activeReportActions} />
   </div>;

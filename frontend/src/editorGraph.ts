@@ -51,6 +51,10 @@ export interface GraphHistory {
 export interface Camera { x: number; y: number; scale: number }
 export const MIN_SCALE = 0.00001;
 export const MAX_SCALE = 8;
+export const ZOOM_STEPS = [
+  0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05,
+  0.1, 0.15, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6, 8,
+] as const;
 export const MAX_NODES = 200;
 export const MAX_EDGES = 400;
 export const UGO_DRAG_TYPE = 'application/x-case8-ugo';
@@ -410,6 +414,30 @@ export function zoomCamera(camera: Camera, factor: number, cursor: Point): Camer
   const [x, y] = graphPoint(camera, cursor);
   const scale = clamp(camera.scale * factor, MIN_SCALE, MAX_SCALE);
   return { x: cursor[0] - x * scale, y: cursor[1] - y * scale, scale };
+}
+
+export function zoomToScale(camera: Camera, targetScale: number, anchor: Point): Camera {
+  const [x, y] = graphPoint(camera, anchor);
+  const scale = clamp(targetScale, MIN_SCALE, MAX_SCALE);
+  return { x: anchor[0] - x * scale, y: anchor[1] - y * scale, scale };
+}
+
+export function nextZoomStep(scale: number, direction: 'in' | 'out'): number {
+  const eps = 1e-4;
+  if (direction === 'in') {
+    return ZOOM_STEPS.find((step) => step > scale + eps) ?? MAX_SCALE;
+  }
+  for (let i = ZOOM_STEPS.length - 1; i >= 0; i--) {
+    if (ZOOM_STEPS[i] < scale - eps) return ZOOM_STEPS[i];
+  }
+  return MIN_SCALE;
+}
+
+export function formatZoomPercent(scale: number): string {
+  const percent = scale * 100;
+  if (percent >= 1) return `${Math.round(percent)}%`;
+  const rounded = Math.max(0.01, Math.round(percent * 100) / 100);
+  return `${rounded.toLocaleString('ru-RU', { maximumFractionDigits: 2 })}%`;
 }
 
 export function centerCamera(scale: number, point: Point, screen: Point): Camera {

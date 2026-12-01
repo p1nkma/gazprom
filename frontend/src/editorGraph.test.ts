@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   addNode, alignNodes, branchFromEdge, canConnect, centerCamera, commitGraph, connectPorts, deleteSelection,
-  edgeDecorations, graphHistory, graphPoint, insertEdgeWaypoint, marqueeSelection, moveEdgeSegment, moveEdgeWaypoint,
-  moveLabel, moveNode, moveNodes, orthogonalRoute, reconnectEdgeEndpoint, redoGraph, removeEdgeWaypoint,
-  resetEdgeRoute, resizeNode, routeEdge, setTag, undoGraph, updateEdgeStyle, zoomCamera,
+  edgeDecorations, formatZoomPercent, graphHistory, graphPoint, insertEdgeWaypoint, marqueeSelection, moveEdgeSegment,
+  moveEdgeWaypoint, moveLabel, moveNode, moveNodes, nextZoomStep, orthogonalRoute, reconnectEdgeEndpoint, redoGraph,
+  removeEdgeWaypoint, resetEdgeRoute, resizeNode, routeEdge, setTag, undoGraph, updateEdgeStyle, zoomCamera,
+  zoomToScale,
   type EditorGraph, type GraphEndpoint,
 } from './editorGraph'
 
@@ -191,5 +192,25 @@ describe('canvas geometry', () => {
     const camera = centerCamera(2, [100, 150], [400, 200]);
     expect(camera).toEqual({ x: 0, y: -200, scale: 2 });
     expect(graphPoint(camera, [200, 100])).toEqual([100, 150]);
+  });
+
+  it('steps through predefined zoom levels, preserves cursor anchor, and formats percentages', () => {
+    expect(nextZoomStep(1, 'in')).toBe(1.1);
+    expect(nextZoomStep(1, 'out')).toBe(0.9);
+    expect(nextZoomStep(0.37, 'in')).toBe(0.5);
+    expect(nextZoomStep(0.37, 'out')).toBe(0.33);
+    expect(nextZoomStep(8, 'in')).toBe(8);
+
+    const camera = { x: 40, y: -20, scale: 0.5 };
+    const anchor: [number, number] = [240, 180];
+    const worldBefore = graphPoint(camera, anchor);
+    const zoomed = zoomToScale(camera, 1, anchor);
+    expect(zoomed.scale).toBe(1);
+    expect(graphPoint(zoomed, anchor)).toEqual(worldBefore);
+
+    expect(formatZoomPercent(1)).toBe('100%');
+    expect(formatZoomPercent(0.333)).toBe('33%');
+    expect(formatZoomPercent(0.005)).toBe('0,5%');
+    expect(formatZoomPercent(0.00001)).toBe('0,01%');
   });
 });

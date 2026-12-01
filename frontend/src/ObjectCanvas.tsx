@@ -1,13 +1,13 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent, PointerEvent, ReactNode, SVGProps } from 'react';
+import type { CSSProperties, KeyboardEvent, PointerEvent, ReactNode, SVGProps } from 'react';
 import {
   addNode, alignNodes, branchFromEdge, canBranchToPort, canConnect, canReconnectEdge, centerCamera, commitGraph,
-  connectPorts, deleteSelection, edgeDecorations, edgeDirection, endpointPoint, findPortAt, fitCamera, graphHistory,
-  graphPoint, insertEdgeWaypoint, isSymbolKind, isValidTag, labelPoint, makeGraphId, marqueeSelection, MAX_EDGES,
-  MAX_SCALE, MIN_SCALE, moveEdgeSegment, moveEdgeWaypoint, moveLabel, moveNodes, nodePorts, objectBounds,
-  orthogonalRoute, portNames, projectPointToEdge, reconnectEdgeEndpoint, redoGraph, removeEdgeWaypoint,
-  resetEdgeRoute, resizeNode, routeEdge, sameEndpoint, setTag, symbols, UGO_DRAG_TYPE, undoGraph, updateEdgeStyle,
-  zoomCamera,
+  connectPorts, deleteSelection, edgeDecorations, edgeDirection, endpointPoint, findPortAt, fitCamera,
+  formatZoomPercent, graphHistory, graphPoint, insertEdgeWaypoint, isSymbolKind, isValidTag, labelPoint, makeGraphId,
+  marqueeSelection, MAX_EDGES, MAX_SCALE, MIN_SCALE, moveEdgeSegment, moveEdgeWaypoint, moveLabel, moveNodes,
+  nextZoomStep, nodePorts, objectBounds, orthogonalRoute, portNames, projectPointToEdge, reconnectEdgeEndpoint,
+  redoGraph, removeEdgeWaypoint, resetEdgeRoute, resizeNode, routeEdge, sameEndpoint, setTag, symbols, UGO_DRAG_TYPE,
+  undoGraph, updateEdgeStyle, zoomCamera, zoomToScale,
   type Camera, type EdgeDirection, type EditorGraph, type GraphBounds, type GraphEndpoint, type GraphNode,
   type GraphSelection, type LineStyle, type Point, type StrokeWidth, type SymbolKind,
 } from './editorGraph';
@@ -25,11 +25,21 @@ type Drag =
   | { kind: 'edge-segment'; id: number; edgeId: string; segmentIndex: number; horizontal: boolean; baseCoord: number; pointer: Point; moved: boolean }
   | { kind: 'waypoint'; id: number; edgeId: string; index: number; pointer: Point; moved: boolean };
 
+export interface CanvasFinding {
+  id: string;
+  bbox: GraphBounds;
+  selected?: boolean;
+}
+
 interface ObjectCanvasProps {
   graph: EditorGraph;
   onSave: (graph: EditorGraph) => Promise<void>;
   onOpenCatalog?: () => void;
   evidence?: GraphBounds | null;
+  findings?: CanvasFinding[];
+  hoveredFindingId?: string | null;
+  onHoverFinding?: (id: string | null) => void;
+  onSelectFinding?: (id: string) => void;
   insertion?: { kind: SymbolKind; requestId: string | number } | null;
   onInserted?: () => void;
   onFullscreen?: () => void;
@@ -37,6 +47,26 @@ interface ObjectCanvasProps {
   showGrid?: boolean;
   showMinimap?: boolean;
   snapToGrid?: boolean;
+}
+
+function findHoveredFinding(items: CanvasFinding[], pt: Point, minSpan = 0): string | null {
+  let bestId: string | null = null;
+  let bestArea = Number.POSITIVE_INFINITY;
+  for (const item of items) {
+    const [bx, by, bw, bh] = item.bbox;
+    const w = Math.max(bw, minSpan);
+    const h = Math.max(bh, minSpan);
+    const x = bx - (w - bw) / 2;
+    const y = by - (h - bh) / 2;
+    if (pt[0] >= x && pt[0] <= x + w && pt[1] >= y && pt[1] <= y + h) {
+      const area = bw * bh;
+      if (area <= bestArea) {
+        bestArea = area;
+        bestId = item.id;
+      }
+    }
+  }
+  return bestId;
 }
 
 const gridStep = 10;
@@ -98,8 +128,9 @@ function objectSelection(ids: string[]): GraphSelection | null {
   return distinct.length ? { type: 'node', id: distinct[0] } : null;
 }
 
-export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion, onInserted, onFullscreen,
-  onDirtyChange, showGrid = true, showMinimap = true, snapToGrid = true }: ObjectCanvasProps) {
+export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, findings, hoveredFindingId, onHoverFinding,
+  onSelectFinding, insertion, onInserted, onFullscreen, onDirtyChange, showGrid = true, showMinimap = true,
+  snapToGrid = true }: ObjectCanvasProps) {
   const [history, setHistory] = useState(() => graphHistory(graph));
   const [savedSignature, setSavedSignature] = useState(() => graphSignature(graph));
   const [selected, setSelected] = useState<GraphSelection | null>(null);
@@ -123,11 +154,14 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
   const [saving, setSaving] = useState(false);
   const [catalogHover, setCatalogHover] = useState(false);
   const [minimapCollapsed, setMinimapCollapsed] = useState(false);
+  const [minimapWidth, setMinimapWidth] = useState(200);
   const [layersOpen, setLayersOpen] = useState(false);
   const [layers, setLayers] = useState({ equipment: true, links: true, labels: true, audit: true });
   const stage = useRef<HTMLDivElement>(null);
   const stageHover = useRef(false);
   const drag = useRef<Drag | null>(null);
+  const minimapDrag = useRef<{ mode: 'pan' | 'frame'; startX: number; startY: number; moved: boolean; startOffset: Point } | null>(null);
+  const minimapResize = useRef<{ startX: number; startY: number; startWidth: number } | null>(null);
   const observedGraph = useRef(graph);
   const activeSave = useRef<string | null>(null);
   const consumedInsertion = useRef<string | number | undefined>(undefined);
@@ -155,6 +189,10 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
   const resized = resizedNode && resizeNode(present, resizedNode.id, resizeTarget);
   const resizeIsUnchanged = resizedNode && resizedNode.width === resizeTarget[0] && resizedNode.height === resizeTarget[1];
   const canResize = Boolean(resizeIsUnchanged || (resized && resized !== present));
+  const canvasFindings = useMemo<CanvasFinding[]>(() => {
+    if (findings && findings.length) return findings;
+    return evidence ? [{ id: 'active-evidence', bbox: evidence, selected: true }] : [];
+  }, [findings, evidence]);
   const evidenceKey = evidence?.join(',') ?? '';
   const effectiveTool = space ? 'hand' : tool;
 
@@ -616,7 +654,13 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
   function onStagePointerMove(event: PointerEvent<HTMLDivElement>) {
     const at = localPoint(event, event.currentTarget);
     const active = drag.current;
-    if (!active && (source || branchSource)) setPointer(graphPoint(camera, at));
+    if (!active) {
+      const worldPt = graphPoint(camera, at);
+      if (source || branchSource) setPointer(worldPt);
+      if (onHoverFinding && layers.audit && canvasFindings.length) {
+        onHoverFinding(findHoveredFinding(canvasFindings, worldPt, 12 / camera.scale));
+      }
+    }
     if (!active || active.id !== event.pointerId) return;
     const dx = at[0] - active.pointer[0];
     const dy = at[1] - active.pointer[1];
@@ -686,13 +730,17 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
     resetGesture();
   }
 
-  function useMinimap(event: PointerEvent<SVGSVGElement>) {
+  function minimapPoint(event: PointerEvent<SVGSVGElement>): Point | null {
     const screenToMap = event.currentTarget.getScreenCTM()?.inverse();
-    if (!screenToMap) return;
+    if (!screenToMap) return null;
     const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(screenToMap);
+    return [point.x, point.y];
+  }
+
+  function centerFromMinimap(point: Point) {
     setManualCamera(centerCamera(camera.scale, [
-      Math.max(sheetX, Math.min(sheetX + sheetWidth, point.x)),
-      Math.max(sheetY, Math.min(sheetY + sheetHeight, point.y)),
+      Math.max(sheetX, Math.min(sheetX + sheetWidth, point[0])),
+      Math.max(sheetY, Math.min(sheetY + sheetHeight, point[1])),
     ], size));
   }
 
@@ -712,6 +760,13 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
   const showAllPorts = effectiveTool === 'connect' || activeDragKind === 'connect-port' || activeDragKind === 'reconnect-edge' || branchSource !== null;
   const minimapOrigin = graphPoint(camera, [0, 0]);
   const minimapEnd = graphPoint(camera, size);
+  const minimapRawW = Math.max(0, minimapEnd[0] - minimapOrigin[0]);
+  const minimapRawH = Math.max(0, minimapEnd[1] - minimapOrigin[1]);
+  const minimapFrameW = Math.max(minimapRawW, Math.max(sheetWidth * 0.035, 4));
+  const minimapFrameH = Math.max(minimapRawH, Math.max(sheetHeight * 0.035, 4));
+  const minimapFrameX = minimapOrigin[0] - (minimapFrameW - minimapRawW) / 2;
+  const minimapFrameY = minimapOrigin[1] - (minimapFrameH - minimapRawH) / 2;
+  const minimapHitSpan = Math.max(sheetWidth * 0.03, 4);
   const modeMessage = branchSource
     ? 'Выберите совместимый порт для ответвления'
     : tool === 'connect'
@@ -728,6 +783,7 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
       onPointerLeave={() => {
         stageHover.current = false;
         if (!drag.current) setPointer(null);
+        onHoverFinding?.(null);
       }}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes(UGO_DRAG_TYPE)) return;
@@ -902,8 +958,15 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
               </>}
             </g>;
           })()}
-          {evidence && <rect className="object-canvas-evidence" x={evidence[0]} y={evidence[1]}
-            width={Math.max(evidence[2], 3 / camera.scale)} height={Math.max(evidence[3], 3 / camera.scale)} vectorEffect="non-scaling-stroke" />}
+          {canvasFindings.map((item) => {
+            const hovered = hoveredFindingId === item.id;
+            return <rect key={item.id} data-finding-id={item.id}
+              data-selected={item.selected ? 'true' : undefined} data-hovered={hovered ? 'true' : undefined}
+              className={`object-canvas-evidence${item.selected ? ' is-selected' : ''}${hovered ? ' is-hovered' : ''}`}
+              x={item.bbox[0]} y={item.bbox[1]}
+              width={Math.max(item.bbox[2], 3 / camera.scale)} height={Math.max(item.bbox[3], 3 / camera.scale)}
+              vectorEffect="non-scaling-stroke" />;
+          })}
         </g>
       </svg>
       {marquee && <div className="object-canvas-marquee" aria-hidden="true"
@@ -916,10 +979,12 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
 
     <div className="object-canvas-view-tools" role="group" aria-label="Вид схемы">
       <button type="button" title="Уменьшить масштаб" aria-label="Уменьшить масштаб" disabled={camera.scale <= MIN_SCALE}
-        onClick={() => setManualCamera(zoomCamera(camera, .8, [size[0] / 2, size[1] / 2]))}>−</button>
-      <span className="object-canvas-scale">{Math.max(.01, Math.round(camera.scale * 10000) / 100).toLocaleString('ru-RU', { maximumFractionDigits: 2 })}%</span>
+        onClick={() => setManualCamera(zoomToScale(camera, nextZoomStep(camera.scale, 'out'), [size[0] / 2, size[1] / 2]))}>−</button>
+      <span className="object-canvas-scale">{formatZoomPercent(camera.scale)}</span>
       <button type="button" title="Увеличить масштаб" aria-label="Увеличить масштаб" disabled={camera.scale >= MAX_SCALE}
-        onClick={() => setManualCamera(zoomCamera(camera, 1.25, [size[0] / 2, size[1] / 2]))}>+</button>
+        onClick={() => setManualCamera(zoomToScale(camera, nextZoomStep(camera.scale, 'in'), [size[0] / 2, size[1] / 2]))}>+</button>
+      <button type="button" className="object-canvas-zoom-reset" title="Масштаб 100%" aria-label="Масштаб 100%"
+        onClick={() => setManualCamera(zoomToScale(camera, 1, [size[0] / 2, size[1] / 2]))}>100%</button>
       <button type="button" title="Показать весь лист" aria-label="Показать весь лист" onClick={() => setManualCamera(fitCamera(present.viewport, size, MAX_SCALE))}><CanvasIcon name="fit" /></button>
       <button type="button" title="Показать все объекты" aria-label="Показать все объекты" onClick={() => setManualCamera(fitCamera(layoutBounds, size, 1.55))}><CanvasIcon name="content" /></button>
       {evidence && <button type="button" title="Показать область замечания" aria-label="Показать область замечания" onClick={() => setManualCamera(fitCamera(evidence, size, 3))}><CanvasIcon name="target" /></button>}
@@ -1081,7 +1146,22 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
       </fieldset>}
     </div>
 
-    {showMinimap && <aside className="object-canvas-minimap" aria-label="Мини-карта">
+    {showMinimap && <aside className="object-canvas-minimap" aria-label="Мини-карта"
+      style={!minimapCollapsed ? ({ '--minimap-width': `${minimapWidth}px` } as CSSProperties) : undefined}>
+      {!minimapCollapsed && <button type="button" className="object-canvas-minimap-resize" aria-label="Изменить размер мини-карты" title="Изменить размер мини-карты"
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          event.stopPropagation();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          minimapResize.current = { startX: event.clientX, startY: event.clientY, startWidth: minimapWidth };
+        }} onPointerMove={(event) => {
+          const active = minimapResize.current;
+          if (!active || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+          const dx = active.startX - event.clientX;
+          const dy = active.startY - event.clientY;
+          const delta = Math.abs(dx) >= Math.abs(dy / 0.65) ? dx : dy / 0.65;
+          setMinimapWidth(Math.round(Math.max(150, Math.min(360, active.startWidth + delta))));
+        }} onPointerUp={() => { minimapResize.current = null; }} onPointerCancel={() => { minimapResize.current = null; }} />}
       <button type="button" className="object-canvas-minimap-toggle" aria-expanded={!minimapCollapsed}
         aria-label={minimapCollapsed ? 'Развернуть мини-карту' : 'Свернуть мини-карту'}
         onClick={() => setMinimapCollapsed(!minimapCollapsed)}>
@@ -1090,11 +1170,43 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
       {!minimapCollapsed && <svg viewBox={present.viewport.join(' ')} className="object-canvas-minimap-image" tabIndex={0} role="region" aria-label="Навигация по листу"
         onPointerDown={(event) => {
           if (event.button !== 0) return;
-          event.currentTarget.setPointerCapture(event.pointerId);
-          useMinimap(event);
+          const pt = minimapPoint(event);
+          if (!pt) return;
+          const inFrame = (event.target instanceof Element && Boolean(event.target.closest('.object-canvas-minimap-visible')))
+            || (pt[0] >= minimapFrameX && pt[0] <= minimapFrameX + minimapFrameW && pt[1] >= minimapFrameY && pt[1] <= minimapFrameY + minimapFrameH);
+          if (inFrame) {
+            const center: Point = [(minimapOrigin[0] + minimapEnd[0]) / 2, (minimapOrigin[1] + minimapEnd[1]) / 2];
+            minimapDrag.current = { mode: 'frame', startX: event.clientX, startY: event.clientY, moved: false, startOffset: [center[0] - pt[0], center[1] - pt[1]] };
+          } else {
+            minimapDrag.current = { mode: 'pan', startX: event.clientX, startY: event.clientY, moved: false, startOffset: [0, 0] };
+            centerFromMinimap(pt);
+          }
         }} onPointerMove={(event) => {
-          if (event.currentTarget.hasPointerCapture(event.pointerId)) useMinimap(event);
-        }} onKeyDown={(event) => {
+          const pt = minimapPoint(event);
+          if (!pt) return;
+          const active = minimapDrag.current;
+          if (!active) {
+            if (onHoverFinding && layers.audit && canvasFindings.length) {
+              onHoverFinding(findHoveredFinding(canvasFindings, pt, minimapHitSpan));
+            }
+            return;
+          }
+          if (!active.moved && Math.hypot(event.clientX - active.startX, event.clientY - active.startY) >= 2) {
+            active.moved = true;
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }
+          centerFromMinimap([pt[0] + active.startOffset[0], pt[1] + active.startOffset[1]]);
+        }} onPointerUp={(event) => {
+          const active = minimapDrag.current;
+          minimapDrag.current = null;
+          if (active && !active.moved && active.mode === 'pan' && onSelectFinding && layers.audit && canvasFindings.length) {
+            const pt = minimapPoint(event);
+            const hit = pt ? findHoveredFinding(canvasFindings, pt, minimapHitSpan) : null;
+            if (hit) onSelectFinding(hit);
+          }
+        }} onPointerCancel={() => { minimapDrag.current = null; }} onLostPointerCapture={() => { minimapDrag.current = null; }}
+        onPointerLeave={() => { onHoverFinding?.(null); }}
+        onKeyDown={(event) => {
           const directions: Record<string, Point> = {
             ArrowLeft: [-sheetWidth / 10, 0], ArrowRight: [sheetWidth / 10, 0], ArrowUp: [0, -sheetHeight / 10], ArrowDown: [0, sheetHeight / 10],
           };
@@ -1108,9 +1220,19 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
         <rect x={sheetX} y={sheetY} width={sheetWidth} height={sheetHeight} className="object-canvas-minimap-paper" />
         {displayed.edges.map((edge) => <polyline key={edge.id} points={toPolyline(routeEdge(displayed, edge))} fill="none" stroke="#8a8a82" vectorEffect="non-scaling-stroke" />)}
         {displayed.nodes.map((node) => <SymbolBody key={node.id} node={node} fill="#888578" />)}
-        {evidence && <rect className="object-canvas-evidence" x={evidence[0]} y={evidence[1]} width={evidence[2]} height={evidence[3]} vectorEffect="non-scaling-stroke" />}
-        <rect className="object-canvas-minimap-visible" x={minimapOrigin[0]} y={minimapOrigin[1]}
-          width={minimapEnd[0] - minimapOrigin[0]} height={minimapEnd[1] - minimapOrigin[1]} vectorEffect="non-scaling-stroke" />
+        {canvasFindings.map((item) => {
+          const hovered = hoveredFindingId === item.id;
+          const markerW = Math.max(item.bbox[2], Math.max(sheetWidth * 0.025, 4));
+          const markerH = Math.max(item.bbox[3], Math.max(sheetHeight * 0.025, 4));
+          const markerX = item.bbox[0] - (markerW - item.bbox[2]) / 2;
+          const markerY = item.bbox[1] - (markerH - item.bbox[3]) / 2;
+          return <rect key={item.id} data-finding-id={item.id}
+            data-selected={item.selected ? 'true' : undefined} data-hovered={hovered ? 'true' : undefined}
+            className={`object-canvas-evidence${item.selected ? ' is-selected' : ''}${hovered ? ' is-hovered' : ''}`}
+            x={markerX} y={markerY} width={markerW} height={markerH} vectorEffect="non-scaling-stroke" />;
+        })}
+        <rect className="object-canvas-minimap-visible" x={minimapFrameX} y={minimapFrameY}
+          width={minimapFrameW} height={minimapFrameH} vectorEffect="non-scaling-stroke" />
       </svg>}
     </aside>}
     {(message || modeMessage || saveError) && <p className="object-canvas-status" role={saveError ? 'alert' : 'status'}>{saveError || message || modeMessage}</p>}

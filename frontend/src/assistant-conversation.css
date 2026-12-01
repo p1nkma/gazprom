@@ -163,6 +163,8 @@
 .conversation-finding small { color: var(--muted); text-align: right; }
 .conversation-finding[data-status="violation"] small { color: var(--danger-text); }
 .conversation-finding[aria-pressed="true"] { background: var(--accent-quiet); border-color: var(--line); }
+.conversation-finding.is-hovered,
+.conversation-finding[data-hovered="true"] { background: var(--danger-quiet); border-color: var(--danger); }
 .conversation-finding-detail { display: grid; gap: 5px; padding: 5px 6px 6px; font-size: 12px; }
 .assistant-conversation .conversation-finding-metrics { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; }
 .conversation-finding-metrics div { min-width: 72px; }

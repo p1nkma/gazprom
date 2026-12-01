@@ -130,6 +130,7 @@ function App() {
   const [view, setView] = useState<{ version: Version; scene: Scene; reports: AuditReport[]; editor?: EditorGraph }>();
   const [selectedReport, setSelectedReport] = useState("");
   const [findingId, setFindingId] = useState("");
+  const [hoveredFindingId, setHoveredFindingId] = useState<string | null>(null);
   const [region, setRegion] = useState<Region | null>(null);
   const [inspector, setInspector] = useState<"sheet" | "report" | "changes">("sheet");
   const [file, setFile] = useState<File>();
@@ -575,6 +576,12 @@ function App() {
   const evidence = finding?.evidence.find(
     (item) => item.bbox !== null && item.artifact_id === version?.source_artifact.id,
   );
+  const canvasFindings = !graphDirty && version
+    ? findings.flatMap((item) => {
+      const box = item.evidence.find((ev) => ev.bbox !== null && ev.artifact_id === version.source_artifact.id)?.bbox;
+      return box ? [{ id: item.id, bbox: box, selected: item.id === findingId }] : [];
+    })
+    : [];
   const source = version
     ? (patch && patchPreview ? patchPreviewUrl(patch.id) : artifactUrl(version.source_artifact.href))
     : null;
@@ -754,6 +761,8 @@ function App() {
           <div className="workspace-viewer" ref={canvasPanel}>
             {editor ? <ObjectCanvas key={documentId} graph={editor} onSave={saveGraph} {...preferences}
               onDirtyChange={setGraphDirty} evidence={!graphDirty ? evidence?.bbox : undefined}
+              findings={canvasFindings} hoveredFindingId={hoveredFindingId}
+              onHoverFinding={setHoveredFindingId} onSelectFinding={(id) => setFindingId(id)}
               insertion={insertion} onInserted={() => setInsertion(undefined)}
               onOpenCatalog={() => setQuickCatalog((value) => !value)} onFullscreen={() => setFullscreen(!fullscreen)} />
             : <>
@@ -785,9 +794,10 @@ function App() {
             {workspace?.chats.map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}
           </select><button className="button-icon" aria-label="Создать чат" type="button" onClick={() => { setNewEntity("chat"); setNewName(""); }} disabled={working}>+</button></div><AssistantConversation
             chat={dialog} jobs={jobs} filename={version ? filename : undefined} version={version} report={report} patch={patch}
-            findingId={findingId} pending={pending} working={working || Boolean(activeDocument && !version)} cloudMode={settings?.cloud_mode}
+            findingId={findingId} hoveredFindingId={hoveredFindingId} pending={pending} working={working || Boolean(activeDocument && !version)} cloudMode={settings?.cloud_mode}
             mode={dialogMode ? "dialog" : "editor"} onSend={sendMessage} onAnswer={submitAnswer}
             onOpenReference={(kind, id) => void openReference(kind, id)} onSelectFinding={(id) => setFindingId(id)}
+            onHoverFinding={setHoveredFindingId}
             onPreviewPatch={() => { if (!graphDirty) setPatchPreview((value) => !value); }} patchPreview={patchPreview}
             onApplyPatch={() => applyPatch(false)} onRejectPatch={rejectPatch} onUndoPatch={() => applyPatch(true)}
             onOpenHtml={() => { if (report) { setHtmlReportId(report.id); htmlReportDialog.current?.showModal(); } }}
