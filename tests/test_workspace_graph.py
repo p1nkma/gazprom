@@ -279,3 +279,76 @@ class WorkspaceGraphTests(TestCase):
                 (raised.exception.status, raised.exception.code),
                 (409, "editor_unsupported"),
             )
+
+    def test_manual_waypoints_branching_crossing_and_styles_round_trip(self):
+        from backend.svg import SVG_NS, observe_svg
+        from backend.workspace_graph import GraphEditing, GraphSave
+
+        first = self.editing.create(self.project.id, self.create, "create-style")
+        data = {
+            "viewport": [0, 0, 960, 600],
+            "nodes": [
+                {"id": "col", "kind": "column", "x": 80, "y": 100, "width": 40, "height": 120, "tag": "K-1"},
+                {"id": "v1", "kind": "vessel", "x": 320, "y": 80, "width": 100, "height": 80, "tag": "V-1"},
+                {"id": "v2", "kind": "vessel", "x": 320, "y": 240, "width": 100, "height": 80, "tag": "V-2"},
+                {"id": "p1", "kind": "pump", "x": 200, "y": 260, "width": 60, "height": 60, "tag": "P-1"},
+            ],
+            "edges": [
+                {
+                    "id": "branch_1",
+                    "kind": "process_flow",
+                    "from": {"node_id": "col", "port_id": "out"},
+                    "to": {"node_id": "v1", "port_id": "in"},
+                    "routing": "manual",
+                    "waypoints": [[210, 160], [210, 120]],
+                    "direction": "both",
+                    "stroke_width": 3,
+                    "line_style": "dashed",
+                },
+                {
+                    "id": "branch_2",
+                    "kind": "process_flow",
+                    "from": {"node_id": "col", "port_id": "out"},
+                    "to": {"node_id": "v2", "port_id": "in"},
+                    "routing": "manual",
+                    "waypoints": [[210, 160], [210, 280]],
+                    "direction": "backward",
+                    "stroke_width": 1,
+                    "line_style": "dotted",
+                },
+                {
+                    "id": "cross_edge",
+                    "kind": "process_flow",
+                    "from": {"node_id": "p1", "port_id": "out"},
+                    "to": {"node_id": "v1", "port_id": "in"},
+                    "routing": "manual",
+                    "waypoints": [[280, 290], [280, 120]],
+                    "direction": "none",
+                    "stroke_width": 4,
+                    "line_style": "solid",
+                },
+            ],
+        }
+        request = GraphSave(expected_version_id=first.id, graph=data)
+        saved = self.editing.save(first.document_id, request, "save-style")
+        reopened = GraphEditing(WorkspaceStore(Store(self.directory))).get(saved.id)
+        self.assertEqual(reopened, request.graph)
+
+        svg_bytes = self.store.source(saved)
+        observed = observe_svg(svg_bytes, uuid4())
+        b1 = next(e for e in observed.edges if e.id == "branch_1")
+        b2 = next(e for e in observed.edges if e.id == "branch_2")
+        self.assertEqual(b1.route, ((120.0, 160.0), (210.0, 160.0), (210.0, 120.0), (320.0, 120.0)))
+        self.assertEqual((b1.direction, b1.stroke_width, b1.line_style), ("both", 3.0, "dashed"))
+        self.assertEqual((b2.direction, b2.stroke_width, b2.line_style), ("backward", 1.0, "dotted"))
+
+        root = ET.fromstring(svg_bytes)
+        junction_circles = [
+            el for el in root.findall(f"{{{SVG_NS}}}circle") if "data-role" not in el.attrib
+        ]
+        self.assertTrue(
+            any((float(el.attrib["cx"]), float(el.attrib["cy"])) == (210.0, 160.0) for el in junction_circles)
+        )
+        plotted = next(el for el in root if el.get("id") == "branch_1")
+        self.assertEqual(plotted.attrib["stroke-dasharray"], "6 4")
+        self.assertEqual(plotted.attrib["stroke-width"], "3")

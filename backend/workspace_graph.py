@@ -18,7 +18,13 @@ from .contracts import (
 )
 from .errors import ApiError
 from .profile import CATALOG, INSTRUMENT_KINDS, PROCESS_KINDS, VIEWPORT, ports_for
-from .svg import attachment_port, export_svg, observe_svg, on_canvas
+from .svg import (
+    attachment_port,
+    export_svg,
+    observe_svg,
+    on_canvas,
+    orthogonal_route,
+)
 from .workspace_contracts import Document, Name, Project
 from .workspace_store import DB, WorkspaceStore, encode, idempotent, require
 
@@ -31,6 +37,10 @@ Size = Annotated[float, Field(strict=True, ge=0.001, le=COORDINATE_LIMIT)]
 GraphPoint = tuple[Coordinate, Coordinate]
 GraphBounds = tuple[Coordinate, Coordinate, Size, Size]
 EdgeKind = Literal["instrument_attachment", "process_flow"]
+EdgeRouting = Literal["auto", "manual"]
+EdgeDirection = Literal["none", "forward", "backward", "both"]
+LineStyle = Literal["solid", "dashed", "dotted"]
+StrokeWidth = Literal[1, 2, 3, 4]
 
 
 class GraphModel(BaseModel):
@@ -72,6 +82,11 @@ class GraphEdge(GraphModel):
     kind: EdgeKind
     source: GraphEndpoint = Field(alias="from")
     to: GraphEndpoint
+    routing: EdgeRouting = "auto"
+    waypoints: list[GraphPoint] = Field(default_factory=list, max_length=30)
+    direction: EdgeDirection | None = None
+    stroke_width: StrokeWidth = 2
+    line_style: LineStyle = "solid"
 
 
 def allowed_ports(
@@ -139,6 +154,8 @@ class EditorGraph(GraphModel):
             relation = (edge.kind, source.id, target.id)
             if relation in relations:
                 raise ValueError(f"Связь {edge.id} дублирует уже указанную связь")
+            if any(not on_canvas(pt, self.viewport) for pt in edge.waypoints):
+                raise ValueError(f"Точки маршрута связи {edge.id} должны находиться внутри листа")
             relations.add(relation)
         return self
 
@@ -158,10 +175,52 @@ def unsupported_editor() -> ApiError:
     )
 
 
+def build_edge_route(
+    start: GraphPoint, waypoints: list[GraphPoint], end: GraphPoint
+) -> tuple[GraphPoint, ...]:
+    if not waypoints:
+        return orthogonal_route(start, end)
+    chain = [start, *waypoints, end]
+    routed: list[GraphPoint] = [chain[0]]
+    for current in chain[1:]:
+        prev = routed[-1]
+        if abs(prev[0] - current[0]) <= 1e-6 and abs(prev[1] - current[1]) <= 1e-6:
+            continue
+        if abs(prev[0] - current[0]) > 1e-6 and abs(prev[1] - current[1]) > 1e-6:
+            routed.append((current[0], prev[1]))
+        routed.append(current)
+    if len(routed) == 1:
+        routed.append(end)
+    return tuple(routed[:64])
+
+
 def graph_from_scene(scene: Scene) -> EditorGraph:
     if any(edge.source is None or edge.to is None for edge in scene.edges):
         raise unsupported_editor()
     try:
+        edges_data = []
+        for edge in scene.edges:
+            waypoints = list(edge.route[1:-1]) if edge.route and len(edge.route) > 2 else []
+            is_manual = bool(
+                edge.route
+                and len(edge.route) > 2
+                and edge.route != orthogonal_route(*edge.points)
+            )
+            edges_data.append(
+                {
+                    "id": edge.id,
+                    "kind": edge.kind,
+                    "from": edge.source.model_dump(),
+                    "to": edge.to.model_dump(),
+                    "routing": "manual" if is_manual else "auto",
+                    "waypoints": waypoints if is_manual else [],
+                    "direction": edge.direction,
+                    "stroke_width": int(edge.stroke_width)
+                    if edge.stroke_width in {1, 2, 3, 4}
+                    else 2,
+                    "line_style": edge.line_style or "solid",
+                }
+            )
         return EditorGraph.model_validate(
             {
                 "viewport": scene.viewport,
@@ -181,15 +240,7 @@ def graph_from_scene(scene: Scene) -> EditorGraph:
                     }
                     for node in scene.nodes
                 ],
-                "edges": [
-                    {
-                        "id": edge.id,
-                        "kind": edge.kind,
-                        "from": edge.source.model_dump(),
-                        "to": edge.to.model_dump(),
-                    }
-                    for edge in scene.edges
-                ],
+                "edges": edges_data,
             }
         )
     except ValidationError as error:
@@ -216,21 +267,28 @@ def scene_for_graph(graph: EditorGraph, previous: Scene | None) -> Scene:
         for node in graph.nodes
     ]
     ports = {(node.id, port.id): port.point for node in nodes for port in node.ports}
-    edges = [
-        Edge(
-            id=edge.id,
-            kind=edge.kind,
-            source=Endpoint(**edge.source.model_dump()),
-            to=Endpoint(**edge.to.model_dump()),
-            direction="forward" if edge.kind == "process_flow" else "none",
-            points=(
-                ports[edge.source.node_id, edge.source.port_id],
-                ports[edge.to.node_id, edge.to.port_id],
-            ),
-            evidence=[],
+    edges = []
+    for edge in graph.edges:
+        start_pt = ports[edge.source.node_id, edge.source.port_id]
+        end_pt = ports[edge.to.node_id, edge.to.port_id]
+        direction = edge.direction or ("forward" if edge.kind == "process_flow" else "none")
+        route = build_edge_route(
+            start_pt, edge.waypoints if edge.routing == "manual" else [], end_pt
         )
-        for edge in graph.edges
-    ]
+        edges.append(
+            Edge(
+                id=edge.id,
+                kind=edge.kind,
+                source=Endpoint(**edge.source.model_dump()),
+                to=Endpoint(**edge.to.model_dump()),
+                direction=direction,
+                points=(start_pt, end_pt),
+                route=route,
+                stroke_width=edge.stroke_width,
+                line_style=edge.line_style,
+                evidence=[],
+            )
+        )
     scene = Scene(viewport=graph.viewport, nodes=nodes, edges=edges)
     if previous:
         scene.scope = previous.scope

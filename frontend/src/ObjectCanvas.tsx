@@ -1,12 +1,15 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent, ReactNode, SVGProps } from 'react';
 import {
-  addNode, alignNodes, canConnect, centerCamera, commitGraph, connectPorts, deleteSelection, endpointPoint,
-  fitCamera, graphHistory, graphPoint, isSymbolKind, isValidTag, labelPoint, makeGraphId,
-  marqueeSelection, MAX_EDGES, MAX_SCALE, MIN_SCALE, moveLabel, moveNodes, nodePorts, objectBounds, orthogonalRoute,
-  portNames, redoGraph, resizeNode, routeEdge, sameEndpoint, setTag, symbols, UGO_DRAG_TYPE, undoGraph, zoomCamera,
-  type Camera, type EditorGraph, type GraphBounds, type GraphEndpoint, type GraphNode, type GraphSelection,
-  type Point, type SymbolKind,
+  addNode, alignNodes, branchFromEdge, canBranchToPort, canConnect, canReconnectEdge, centerCamera, commitGraph,
+  connectPorts, deleteSelection, edgeDecorations, edgeDirection, endpointPoint, findPortAt, fitCamera, graphHistory,
+  graphPoint, insertEdgeWaypoint, isSymbolKind, isValidTag, labelPoint, makeGraphId, marqueeSelection, MAX_EDGES,
+  MAX_SCALE, MIN_SCALE, moveEdgeSegment, moveEdgeWaypoint, moveLabel, moveNodes, nodePorts, objectBounds,
+  orthogonalRoute, portNames, projectPointToEdge, reconnectEdgeEndpoint, redoGraph, removeEdgeWaypoint,
+  resetEdgeRoute, resizeNode, routeEdge, sameEndpoint, setTag, symbols, UGO_DRAG_TYPE, undoGraph, updateEdgeStyle,
+  zoomCamera,
+  type Camera, type EdgeDirection, type EditorGraph, type GraphBounds, type GraphEndpoint, type GraphNode,
+  type GraphSelection, type LineStyle, type Point, type StrokeWidth, type SymbolKind,
 } from './editorGraph';
 import './object-canvas.css';
 
@@ -16,7 +19,11 @@ type Icon = Tool | 'library' | 'undo' | 'redo' | 'delete' | 'fit' | 'content' | 
 type Drag =
   | { kind: 'pan'; id: number; pointer: Point; base: Camera }
   | { kind: 'marquee'; id: number; pointer: Point; baseIds: string[]; moved: boolean }
-  | { kind: 'node' | 'label'; id: number; nodeId: string; nodeIds: string[]; pointer: Point; origin: Point; moved: boolean };
+  | { kind: 'node' | 'label'; id: number; nodeId: string; nodeIds: string[]; pointer: Point; origin: Point; moved: boolean }
+  | { kind: 'connect-port'; id: number; origin: GraphEndpoint; pointer: Point; moved: boolean }
+  | { kind: 'reconnect-edge'; id: number; edgeId: string; end: 'from' | 'to'; pointer: Point; moved: boolean }
+  | { kind: 'edge-segment'; id: number; edgeId: string; segmentIndex: number; horizontal: boolean; baseCoord: number; pointer: Point; moved: boolean }
+  | { kind: 'waypoint'; id: number; edgeId: string; index: number; pointer: Point; moved: boolean };
 
 interface ObjectCanvasProps {
   graph: EditorGraph;
@@ -69,7 +76,10 @@ function graphSignature(graph: EditorGraph): string {
   return JSON.stringify([
     graph.viewport,
     graph.nodes.map(({ id, kind, x, y, width, height, tag, label }) => [id, kind, x, y, width, height, tag, label ?? null]),
-    graph.edges.map(({ id, kind, from, to }) => [id, kind, from.node_id, from.port_id, to.node_id, to.port_id]),
+    graph.edges.map(({ id, kind, from, to, routing, waypoints, direction, stroke_width, line_style }) => [
+      id, kind, from.node_id, from.port_id, to.node_id, to.port_id,
+      routing ?? 'auto', waypoints ?? [], direction ?? null, stroke_width ?? 2, line_style ?? 'solid',
+    ]),
   ]);
 }
 
@@ -93,6 +103,10 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
   const [history, setHistory] = useState(() => graphHistory(graph));
   const [savedSignature, setSavedSignature] = useState(() => graphSignature(graph));
   const [selected, setSelected] = useState<GraphSelection | null>(null);
+  const [selectedWaypoint, setSelectedWaypoint] = useState<{ edgeId: string; index: number } | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [branchSource, setBranchSource] = useState<{ edgeId: string; point: Point } | null>(null);
+  const [activeDragKind, setActiveDragKind] = useState<Drag['kind'] | null>(null);
   const [editing, setEditing] = useState<{ id: string; value: string } | null>(null);
   const [dimensions, setDimensions] = useState<{ id: string; width: string; height: string } | null>(null);
   const [tool, setTool] = useState<Tool>('select');
@@ -204,6 +218,9 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
     setSavedSignature(incoming);
     setManualCamera(null);
     setSelected(null);
+    setSelectedWaypoint(null);
+    setBranchSource(null);
+    setActiveDragKind(null);
     setEditing(null);
     setDimensions(null);
     setSource(null);
@@ -300,14 +317,17 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
 
   function resetGesture() {
     drag.current = null;
+    setActiveDragKind(null);
     setPreview(null);
     setMarquee(null);
     setPanning(false);
+    setPointer(null);
   }
 
   function chooseTool(next: Tool) {
     setTool(next);
     setSource(null);
+    setBranchSource(null);
     setPointer(null);
     setMessage('');
     setEditing(null);
@@ -319,6 +339,8 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
   function changeHistory(direction: 'undo' | 'redo') {
     setHistory(direction === 'undo' ? undoGraph : redoGraph);
     setSource(null);
+    setBranchSource(null);
+    setSelectedWaypoint(null);
     setPointer(null);
     setEditing(null);
     setDimensions(null);
@@ -328,9 +350,18 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
   }
 
   function removeSelection() {
+    if (selectedWaypoint && selectedEdge && selectedWaypoint.edgeId === selectedEdge.id) {
+      commit(removeEdgeWaypoint(present, selectedEdge.id, selectedWaypoint.index));
+      setSelectedWaypoint(null);
+      setMessage('');
+      return;
+    }
     if (!selected || (!selectedIds.length && !selectedEdge)) return;
     commit(deleteSelection(present, selected));
     setSelected(null);
+    setSelectedWaypoint(null);
+    setBranchSource(null);
+    setActiveDragKind(null);
     setEditing(null);
     setDimensions(null);
     setSource(null);
@@ -338,6 +369,21 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
   }
 
   function pickPort(endpoint: GraphEndpoint) {
+    if (branchSource) {
+      const id = makeGraphId('edge');
+      const next = branchFromEdge(present, branchSource.edgeId, branchSource.point, endpoint, id);
+      if (next === present) {
+        setMessage('Выберите совместимый порт другого объекта для ответвления.');
+        return;
+      }
+      commit(next);
+      setBranchSource(null);
+      setSource(null);
+      setPointer(null);
+      setSelected({ type: 'edge', id });
+      setMessage('Ответвление добавлено.');
+      return;
+    }
     if (effectiveTool !== 'connect') return;
     if (!source || sameEndpoint(source, endpoint)) {
       setSource(source ? null : endpoint);
@@ -426,10 +472,57 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
       setPanning(true);
       return;
     }
+    const edgeHandle = target.closest<SVGElement>('[data-edge-handle]')?.dataset.edgeHandle as 'from' | 'to' | undefined;
+    const handleEdgeId = target.closest<SVGElement>('[data-handle-edge-id]')?.dataset.handleEdgeId;
+    const waypointEl = target.closest<SVGElement>('[data-waypoint-index]');
+    const segmentEl = target.closest<SVGElement>('[data-segment-index]');
     const nodeId = target.closest<SVGGElement>('[data-node-id]')?.dataset.nodeId;
     const edgeId = target.closest<SVGGElement>('[data-edge-id]')?.dataset.edgeId;
+    if (edgeHandle && handleEdgeId && tool === 'select') {
+      event.preventDefault();
+      event.stopPropagation();
+      drag.current = { kind: 'reconnect-edge', id: event.pointerId, edgeId: handleEdgeId, end: edgeHandle, pointer: at, moved: false };
+      setMessage('');
+      return;
+    }
+    if (waypointEl && handleEdgeId && tool === 'select') {
+      const index = Number(waypointEl.dataset.waypointIndex);
+      event.preventDefault();
+      event.stopPropagation();
+      setSelectedWaypoint({ edgeId: handleEdgeId, index });
+      drag.current = { kind: 'waypoint', id: event.pointerId, edgeId: handleEdgeId, index, pointer: at, moved: false };
+      setMessage('');
+      return;
+    }
+    if (segmentEl && edgeId && tool === 'select') {
+      const segmentIndex = Number(segmentEl.dataset.segmentIndex);
+      const edge = present.edges.find(({ id }) => id === edgeId);
+      const pts = edge ? routeEdge(present, edge) : [];
+      if (edge && segmentIndex >= 0 && segmentIndex < pts.length - 1) {
+        const a = pts[segmentIndex];
+        const b = pts[segmentIndex + 1];
+        const horizontal = Math.abs(a[1] - b[1]) <= 1e-6;
+        event.preventDefault();
+        event.stopPropagation();
+        setSelected({ type: 'edge', id: edgeId });
+        setSelectedWaypoint(null);
+        drag.current = {
+          kind: 'edge-segment',
+          id: event.pointerId,
+          edgeId,
+          segmentIndex,
+          horizontal,
+          baseCoord: horizontal ? a[1] : a[0],
+          pointer: at,
+          moved: false,
+        };
+        setMessage('');
+        return;
+      }
+    }
     const node = present.nodes.find(({ id }) => id === nodeId);
     if (node) {
+      setSelectedWaypoint(null);
       if (tool === 'select' && event.shiftKey) {
         setSelected(objectSelection(selectionIds.has(node.id) ? selectedIds.filter((id) => id !== node.id) : [...selectedIds, node.id]));
         setEditing(null);
@@ -453,13 +546,40 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
       target.setPointerCapture(event.pointerId);
       setMessage('');
     } else if (edgeId) {
+      if (tool === 'connect') {
+        const projected = projectPointToEdge(present, edgeId, graphPoint(camera, at));
+        if (projected) {
+          if (source) {
+            const id = makeGraphId('edge');
+            const next = branchFromEdge(present, edgeId, projected.point, source, id);
+            if (next !== present) {
+              commit(next);
+              setSource(null);
+              setBranchSource(null);
+              setPointer(null);
+              setSelected({ type: 'edge', id });
+              setMessage('Ответвление добавлено.');
+              return;
+            }
+            setMessage('Выберите совместимую линию для ответвления.');
+            return;
+          }
+          setBranchSource({ edgeId, point: projected.point });
+          setMessage('Выберите порт для ответвления от линии.');
+          return;
+        }
+      }
       setSelected({ type: 'edge', id: edgeId });
+      setSelectedWaypoint(null);
+      setBranchSource(null);
       setEditing(null);
       setDimensions(null);
       setMessage('');
     } else {
       const baseIds = tool === 'select' && event.shiftKey ? selectedIds : [];
       setSelected(objectSelection(baseIds));
+      setSelectedWaypoint(null);
+      setBranchSource(null);
       setEditing(null);
       setDimensions(null);
       setSource(null);
@@ -472,7 +592,7 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
     }
   }
 
-  function dragGraph(active: Extract<Drag, { origin: Point }>, at: Point) {
+  function dragNodeOrLabel(active: Extract<Drag, { origin: Point }>, at: Point) {
     const x = active.origin[0] + (at[0] - active.pointer[0]) / camera.scale;
     const y = active.origin[1] + (at[1] - active.pointer[1]) / camera.scale;
     const snap = active.kind === 'node' && snapToGrid;
@@ -481,34 +601,86 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
       : moveNodes(present, active.nodeIds, [point[0] - active.origin[0], point[1] - active.origin[1]]);
   }
 
+  function dragEdgeSegment(active: Extract<Drag, { kind: 'edge-segment' }>, at: Point) {
+    const raw = active.baseCoord + (active.horizontal ? (at[1] - active.pointer[1]) : (at[0] - active.pointer[0])) / camera.scale;
+    const coord = snapToGrid ? Math.round(raw / gridStep) * gridStep : raw;
+    return moveEdgeSegment(present, active.edgeId, active.segmentIndex, coord);
+  }
+
+  function dragWaypoint(active: Extract<Drag, { kind: 'waypoint' }>, at: Point, normalize: boolean) {
+    const raw = graphPoint(camera, at);
+    const point: Point = snapToGrid ? [Math.round(raw[0] / gridStep) * gridStep, Math.round(raw[1] / gridStep) * gridStep] : raw;
+    return moveEdgeWaypoint(present, active.edgeId, active.index, point, normalize);
+  }
+
   function onStagePointerMove(event: PointerEvent<HTMLDivElement>) {
     const at = localPoint(event, event.currentTarget);
     const active = drag.current;
-    if (!active && source) setPointer(graphPoint(camera, at));
+    if (!active && (source || branchSource)) setPointer(graphPoint(camera, at));
     if (!active || active.id !== event.pointerId) return;
     const dx = at[0] - active.pointer[0];
     const dy = at[1] - active.pointer[1];
     if (active.kind === 'pan') {
       setManualCamera({ ...active.base, x: active.base.x + dx, y: active.base.y + dy });
-    } else if (active.moved || Math.hypot(dx, dy) >= 3) {
+      return;
+    }
+    if (active.kind === 'connect-port' || active.kind === 'reconnect-edge') {
+      if (active.moved || Math.hypot(dx, dy) >= 3) {
+        if (!active.moved) event.currentTarget.setPointerCapture(event.pointerId);
+        active.moved = true;
+        setActiveDragKind(active.kind);
+        setPointer(graphPoint(camera, at));
+      }
+      return;
+    }
+    if (active.moved || Math.hypot(dx, dy) >= 3) {
+      if (!active.moved && (active.kind === 'edge-segment' || active.kind === 'waypoint')) {
+        event.currentTarget.setPointerCapture(event.pointerId);
+        setActiveDragKind(active.kind);
+      }
       active.moved = true;
       if (active.kind === 'marquee') setMarquee([Math.min(at[0], active.pointer[0]), Math.min(at[1], active.pointer[1]), Math.abs(dx), Math.abs(dy)]);
-      else setPreview(dragGraph(active, at));
+      else if (active.kind === 'edge-segment') setPreview(dragEdgeSegment(active, at));
+      else if (active.kind === 'waypoint') setPreview(dragWaypoint(active, at, false));
+      else setPreview(dragNodeOrLabel(active, at));
     }
   }
 
   function onStagePointerUp(event: PointerEvent<HTMLDivElement>) {
     const active = drag.current;
     if (!active || active.id !== event.pointerId) return;
+    const at = localPoint(event, event.currentTarget);
+    const worldAt = graphPoint(camera, at);
     if (active.kind === 'marquee' && active.moved) {
       const from = graphPoint(camera, active.pointer);
-      const to = graphPoint(camera, localPoint(event, event.currentTarget));
-      setSelected(objectSelection([...active.baseIds, ...marqueeSelection(present, from, to)]));
+      setSelected(objectSelection([...active.baseIds, ...marqueeSelection(present, from, worldAt)]));
     } else if (active.kind === 'node' || active.kind === 'label') {
-      if (active.moved) commit(dragGraph(active, localPoint(event, event.currentTarget)));
+      if (active.moved) commit(dragNodeOrLabel(active, at));
       else if (active.kind === 'label') {
         const node = present.nodes.find(({ id }) => id === active.nodeId);
         if (node) editTag(node);
+      }
+    } else if (active.kind === 'edge-segment' && active.moved) {
+      commit(dragEdgeSegment(active, at));
+    } else if (active.kind === 'waypoint' && active.moved) {
+      commit(dragWaypoint(active, at, true));
+    } else if (active.kind === 'connect-port' && active.moved) {
+      const targetPort = findPortAt(present, worldAt, 14 / camera.scale);
+      if (targetPort && canConnect(present, active.origin, targetPort)) {
+        const id = makeGraphId('edge');
+        commit(connectPorts(present, active.origin, targetPort, id));
+        setSelected({ type: 'edge', id });
+        setMessage('Связь добавлена.');
+      } else {
+        setMessage('Перетащите соединение на совместимый порт другого объекта.');
+      }
+    } else if (active.kind === 'reconnect-edge' && active.moved) {
+      const targetPort = findPortAt(present, worldAt, 14 / camera.scale);
+      if (targetPort && canReconnectEdge(present, active.edgeId, active.end, targetPort)) {
+        commit(reconnectEdgeEndpoint(present, active.edgeId, active.end, targetPort));
+        setMessage('Конец связи переподключён.');
+      } else {
+        setMessage('Выберите совместимый порт для переподключения.');
       }
     }
     resetGesture();
@@ -524,12 +696,27 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
     ], size));
   }
 
-  const highlightOrigin = source && endpointPoint(displayed, source);
+  const decorations = useMemo(() => edgeDecorations(displayed), [displayed]);
+  const activeConnectDrag = drag.current?.kind === 'connect-port' && drag.current.moved ? drag.current.origin : null;
+  const activeReconnectDrag = drag.current?.kind === 'reconnect-edge' && drag.current.moved ? drag.current : null;
+  const reconnectOtherEndpoint = activeReconnectDrag
+    ? (() => {
+      const edge = present.edges.find(({ id }) => id === activeReconnectDrag.edgeId);
+      return edge ? (activeReconnectDrag.end === 'from' ? edge.to : edge.from) : null;
+    })()
+    : null;
+  const highlightOrigin = branchSource?.point
+    ?? (activeConnectDrag ? endpointPoint(displayed, activeConnectDrag) : null)
+    ?? (reconnectOtherEndpoint ? endpointPoint(displayed, reconnectOtherEndpoint) : null)
+    ?? (source && endpointPoint(displayed, source));
+  const showAllPorts = effectiveTool === 'connect' || activeDragKind === 'connect-port' || activeDragKind === 'reconnect-edge' || branchSource !== null;
   const minimapOrigin = graphPoint(camera, [0, 0]);
   const minimapEnd = graphPoint(camera, size);
-  const modeMessage = tool === 'connect'
-    ? source ? 'Выберите второй порт' : 'Выберите первый порт'
-    : tool === 'label' ? 'Нажмите подпись для редактирования или перетащите её' : '';
+  const modeMessage = branchSource
+    ? 'Выберите совместимый порт для ответвления'
+    : tool === 'connect'
+      ? source ? 'Выберите второй порт или линию' : 'Выберите порт или перетащите между портами'
+      : tool === 'label' ? 'Нажмите подпись для редактирования или перетащите её' : '';
 
   return <div className="object-canvas" onKeyDown={onCanvasKey} data-equipment={layers.equipment}
     data-links={layers.links} data-labels={layers.labels} data-audit={layers.audit}>
@@ -572,29 +759,69 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
           <rect className="object-canvas-sheet" x={sheetX} y={sheetY} width={sheetWidth} height={sheetHeight} vectorEffect="non-scaling-stroke" />
           {showGrid && camera.scale >= 0.62 && <rect x={sheetX} y={sheetY} width={sheetWidth} height={sheetHeight} fill={`url(#${patternId})`} pointerEvents="none" />}
           {displayed.edges.map((edge) => {
-            const points = toPolyline(routeEdge(displayed, edge));
+            const route = routeEdge(displayed, edge);
+            const points = toPolyline(route);
             const edgeSelected = selectedEdge?.id === edge.id;
             const label = edge.kind === 'process_flow' ? 'Поток' : 'Связь с прибором';
-            return <g key={edge.id} data-edge-id={edge.id} data-kind={edge.kind} className={edgeSelected ? 'object-canvas-edge is-selected' : 'object-canvas-edge'}
+            const direction = edgeDirection(edge);
+            const dasharray = edge.line_style === 'dashed' ? '6 4' : edge.line_style === 'dotted' ? '2 3' : undefined;
+            const strokeWidth = edgeSelected ? Math.max(edge.stroke_width ?? 2, 2.5) : (edge.stroke_width ?? 2);
+            return <g key={edge.id} data-edge-id={edge.id} data-kind={edge.kind}
+              data-routing={edge.routing ?? 'auto'} data-direction={direction}
+              className={edgeSelected ? 'object-canvas-edge is-selected' : 'object-canvas-edge'}
               tabIndex={effectiveTool === 'select' ? 0 : -1} role="button" aria-label={`${label} ${edge.id}`} aria-pressed={edgeSelected}
+              onDoubleClick={(event) => {
+                if (effectiveTool !== 'select' || !stage.current) return;
+                event.stopPropagation();
+                const world = graphPoint(camera, localPoint(event, stage.current));
+                const next = insertEdgeWaypoint(present, edge.id, world);
+                if (next !== present) {
+                  commit(next);
+                  setMessage('Точка маршрута добавлена.');
+                }
+              }}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' || event.key === ' ') {
                   event.preventDefault();
                   setSelected({ type: 'edge', id: edge.id });
+                  setSelectedWaypoint(null);
                 }
               }}>
               <polyline points={points} className="object-canvas-edge-target" vectorEffect="non-scaling-stroke" />
               <polyline points={points} className="object-canvas-edge-line" vectorEffect="non-scaling-stroke"
-                markerEnd={edge.kind === 'process_flow' ? `url(#${arrowId})` : undefined} />
+                style={{ strokeWidth, strokeDasharray: dasharray }}
+                markerStart={direction === 'backward' || direction === 'both' ? `url(#${arrowId})` : undefined}
+                markerEnd={direction === 'forward' || direction === 'both' ? `url(#${arrowId})` : undefined} />
+              {edgeSelected && effectiveTool === 'select' && route.slice(0, -1).map((startPt, segIndex) => {
+                const endPt = route[segIndex + 1];
+                const horizontal = Math.abs(startPt[1] - endPt[1]) <= 1e-6;
+                return <line key={segIndex} x1={startPt[0]} y1={startPt[1]} x2={endPt[0]} y2={endPt[1]}
+                  data-segment-index={segIndex}
+                  className={`object-canvas-segment-handle ${horizontal ? 'is-horizontal' : 'is-vertical'}`}
+                  vectorEffect="non-scaling-stroke" />;
+              })}
             </g>;
           })}
+          {decorations.crossings.map(({ point: [cx, cy] }, idx) => (
+            <g key={`cross-${idx}`} className="object-canvas-crossing-group" pointerEvents="none">
+              <line x1={cx - 6} y1={cy} x2={cx + 6} y2={cy} className="object-canvas-crossing-gap" vectorEffect="non-scaling-stroke" />
+              <path d={`M ${cx - 6} ${cy} A 6 6 0 0 1 ${cx + 6} ${cy}`} className="object-canvas-crossing" vectorEffect="non-scaling-stroke" />
+            </g>
+          ))}
+          {decorations.junctions.map(([jx, jy], idx) => (
+            <circle key={`junc-${idx}`} cx={jx} cy={jy} r={3.6 / Math.max(camera.scale, 0.5)}
+              className="object-canvas-junction" vectorEffect="non-scaling-stroke" pointerEvents="none" />
+          ))}
           {highlightOrigin && pointer && <polyline className="object-canvas-link-preview" points={toPolyline(orthogonalRoute(highlightOrigin, pointer))} vectorEffect="non-scaling-stroke" />}
           {displayed.nodes.map((node) => {
             const [labelX, labelY] = labelPoint(node);
             const nodeSelected = selectionIds.has(node.id);
+            const portsVisible = showAllPorts || (effectiveTool === 'select' && hoveredNodeId === node.id);
             return <g key={node.id} className={nodeSelected ? 'object-canvas-node is-selected' : 'object-canvas-node'} data-node-id={node.id} data-kind={node.kind}
               role={tool === 'connect' ? undefined : 'button'} tabIndex={effectiveTool === 'select' || effectiveTool === 'label' ? 0 : -1}
               aria-label={`${symbols[node.kind].name} ${node.tag}`} aria-pressed={tool === 'connect' ? undefined : nodeSelected}
+              onPointerEnter={() => setHoveredNodeId(node.id)}
+              onPointerLeave={() => setHoveredNodeId((current) => (current === node.id ? null : current))}
               onDoubleClick={() => { if (effectiveTool === 'select' || effectiveTool === 'label') editTag(node); }}
               onKeyDown={(event) => {
                 if (event.currentTarget !== event.target || (event.key !== 'Enter' && event.key !== ' ')) return;
@@ -608,14 +835,28 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
               }}>
               <SymbolBody node={node} className="object-canvas-shape" fill={symbols[node.kind].fill} vectorEffect="non-scaling-stroke" />
               <text className="object-canvas-label" x={labelX} y={labelY} textAnchor="middle" dominantBaseline="central">{node.tag}</text>
-              {effectiveTool === 'connect' && nodePorts(node).map(({ id, point }) => {
+              {portsVisible && nodePorts(node).map(({ id, point }) => {
                 const endpoint = { node_id: node.id, port_id: id };
-                const isSource = Boolean(source && sameEndpoint(source, endpoint));
-                const incompatible = source && !isSource && !canConnect(present, source, endpoint);
+                const activeOrigin = activeConnectDrag ?? source;
+                const isSource = Boolean(activeOrigin && sameEndpoint(activeOrigin, endpoint));
+                const incompatible = branchSource
+                  ? !canBranchToPort(present, branchSource.edgeId, endpoint)
+                  : activeReconnectDrag
+                    ? !canReconnectEdge(present, activeReconnectDrag.edgeId, activeReconnectDrag.end, endpoint)
+                    : Boolean(activeOrigin && !isSource && !canConnect(present, activeOrigin, endpoint));
                 return <circle key={id} role="button" tabIndex={0} aria-pressed={isSource} aria-label={`${node.tag} · ${portNames[id]}`}
                   data-node={node.id} data-port-id={id} className={`object-canvas-port${isSource ? ' is-source' : ''}${incompatible ? ' is-incompatible' : ''}`}
                   cx={point[0]} cy={point[1]} r={5 / camera.scale} vectorEffect="non-scaling-stroke"
-                  onPointerDown={(event) => { if (event.button === 0) event.stopPropagation(); }}
+                  onPointerDown={(event) => {
+                    if (event.button !== 0 || (effectiveTool !== 'connect' && effectiveTool !== 'select')) return;
+                    if (branchSource) {
+                      event.stopPropagation();
+                      return;
+                    }
+                    if (!stage.current) return;
+                    event.stopPropagation();
+                    drag.current = { kind: 'connect-port', id: event.pointerId, origin: endpoint, pointer: localPoint(event, stage.current), moved: false };
+                  }}
                   onClick={(event) => { event.stopPropagation(); pickPort(endpoint); }}
                   onKeyDown={(event) => {
                     if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -628,6 +869,39 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
               })}
             </g>;
           })}
+          {selectedEdge && effectiveTool === 'select' && (() => {
+            const activeEdge = displayed.edges.find(({ id }) => id === selectedEdge.id);
+            if (!activeEdge) return null;
+            const activeRoute = routeEdge(displayed, activeEdge);
+            return <g className="object-canvas-edge-handles">
+              {activeEdge.routing === 'manual' && (activeEdge.waypoints ?? []).map((wp, wpIndex) => {
+                const half = 4.5 / camera.scale;
+                const wpSelected = selectedWaypoint?.edgeId === activeEdge.id && selectedWaypoint.index === wpIndex;
+                return <rect key={wpIndex} x={wp[0] - half} y={wp[1] - half} width={half * 2} height={half * 2}
+                  data-handle-edge-id={activeEdge.id} data-waypoint-index={wpIndex}
+                  className={wpSelected ? 'object-canvas-waypoint is-selected' : 'object-canvas-waypoint'}
+                  vectorEffect="non-scaling-stroke"
+                  onDoubleClick={(event) => {
+                    event.stopPropagation();
+                    commit(removeEdgeWaypoint(present, activeEdge.id, wpIndex));
+                    setSelectedWaypoint(null);
+                    setMessage('Точка маршрута удалена.');
+                  }} />;
+              })}
+              {activeRoute.length >= 2 && <>
+                <circle cx={activeRoute[0][0]} cy={activeRoute[0][1]} r={5 / camera.scale}
+                  data-handle-edge-id={activeEdge.id} data-edge-handle="from"
+                  className="object-canvas-edge-handle" vectorEffect="non-scaling-stroke">
+                  <title>Переподключить начало</title>
+                </circle>
+                <circle cx={activeRoute[activeRoute.length - 1][0]} cy={activeRoute[activeRoute.length - 1][1]} r={5 / camera.scale}
+                  data-handle-edge-id={activeEdge.id} data-edge-handle="to"
+                  className="object-canvas-edge-handle" vectorEffect="non-scaling-stroke">
+                  <title>Переподключить конец</title>
+                </circle>
+              </>}
+            </g>;
+          })()}
           {evidence && <rect className="object-canvas-evidence" x={evidence[0]} y={evidence[1]}
             width={Math.max(evidence[2], 3 / camera.scale)} height={Math.max(evidence[3], 3 / camera.scale)} vectorEffect="non-scaling-stroke" />}
         </g>
@@ -718,6 +992,64 @@ export function ObjectCanvas({ graph, onSave, onOpenCatalog, evidence, insertion
         <button type="submit" className="button button-primary" disabled={!canResize}>Применить</button>
       </div>
     </form>}
+
+    {tool === 'select' && !editing && !dimensions && selectedEdge && <div className="object-canvas-context object-canvas-edge-context" role="group" aria-label="Действия с выбранной связью">
+      <button type="button" className="button" aria-pressed={branchSource?.edgeId === selectedEdge.id}
+        onClick={() => {
+          if (branchSource?.edgeId === selectedEdge.id) {
+            setBranchSource(null);
+            return;
+          }
+          const pts = routeEdge(present, selectedEdge);
+          const midIndex = Math.max(0, Math.floor((pts.length - 1) / 2));
+          const a = pts[midIndex];
+          const b = pts[midIndex + 1] ?? a;
+          setBranchSource({ edgeId: selectedEdge.id, point: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] });
+          setMessage('Выберите совместимый порт для ответвления.');
+        }}>
+        Ответвление
+      </button>
+      {selectedEdge.routing === 'manual' && (selectedEdge.waypoints?.length ?? 0) > 0 && (
+        <button type="button" className="button" onClick={() => {
+          const idx = selectedWaypoint?.edgeId === selectedEdge.id
+            ? selectedWaypoint.index
+            : (selectedEdge.waypoints?.length ?? 1) - 1;
+          commit(removeEdgeWaypoint(present, selectedEdge.id, idx));
+          setSelectedWaypoint(null);
+          setMessage('Точка маршрута удалена.');
+        }}>
+          Удалить точку
+        </button>
+      )}
+      <button type="button" className="button" disabled={selectedEdge.routing !== 'manual'}
+        onClick={() => {
+          commit(resetEdgeRoute(present, selectedEdge.id));
+          setSelectedWaypoint(null);
+          setMessage('Маршрут сброшен на автоматический.');
+        }}>
+        Автомаршрут
+      </button>
+      <select aria-label="Направление стрелки" value={edgeDirection(selectedEdge)}
+        onChange={(event) => commit(updateEdgeStyle(present, selectedEdge.id, { direction: event.target.value as EdgeDirection }))}>
+        <option value="forward">→ Вперёд</option>
+        <option value="backward">← Назад</option>
+        <option value="both">↔ В обе стороны</option>
+        <option value="none">— Без стрелки</option>
+      </select>
+      <select aria-label="Толщина линии" value={String(selectedEdge.stroke_width ?? 2)}
+        onChange={(event) => commit(updateEdgeStyle(present, selectedEdge.id, { stroke_width: Number(event.target.value) as StrokeWidth }))}>
+        <option value="1">1 px</option>
+        <option value="2">2 px</option>
+        <option value="3">3 px</option>
+        <option value="4">4 px</option>
+      </select>
+      <select aria-label="Тип линии" value={selectedEdge.line_style ?? 'solid'}
+        onChange={(event) => commit(updateEdgeStyle(present, selectedEdge.id, { line_style: event.target.value as LineStyle }))}>
+        <option value="solid">Сплошная</option>
+        <option value="dashed">Штриховая</option>
+        <option value="dotted">Пунктирная</option>
+      </select>
+    </div>}
 
     {tool === 'select' && !editing && !dimensions && selectedIds.length > 0 && <div className="object-canvas-context" role="group" aria-label="Действия с выбранными объектами">
       {selectedNode ? <button type="button" title="Изменить размеры" onClick={() => setDimensions({

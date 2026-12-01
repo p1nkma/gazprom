@@ -50,9 +50,19 @@
 .object-canvas-edge { outline: none; }
 .object-canvas-edge-target { fill: none; stroke: transparent; stroke-width: 13px; pointer-events: stroke; }
 .tool-select .object-canvas-edge-target { cursor: pointer; }
-.object-canvas-edge-line { fill: none; stroke: #455049; stroke-width: 1.4px; pointer-events: none; }
+.object-canvas-edge-line { fill: none; stroke: #455049; stroke-width: 2px; pointer-events: none; }
 .object-canvas-edge[data-kind="instrument_attachment"] .object-canvas-edge-line { stroke: #5a5d58; }
-.object-canvas-edge.is-selected .object-canvas-edge-line, .object-canvas-edge:focus-visible .object-canvas-edge-line { stroke: #6b754f; stroke-width: 2.5px; }
+.object-canvas-edge.is-selected .object-canvas-edge-line, .object-canvas-edge:focus-visible .object-canvas-edge-line { stroke: #6b754f; }
+.object-canvas-segment-handle { stroke: transparent; stroke-width: 11px; pointer-events: stroke; }
+.object-canvas-segment-handle.is-horizontal { cursor: ns-resize; }
+.object-canvas-segment-handle.is-vertical { cursor: ew-resize; }
+.object-canvas-waypoint { fill: #fff; stroke: #6b754f; stroke-width: 1.8px; cursor: move; }
+.object-canvas-waypoint.is-selected, .object-canvas-waypoint:hover { fill: #6b754f; stroke: #465032; }
+.object-canvas-edge-handle { fill: #fff; stroke: #465032; stroke-width: 1.8px; cursor: crosshair; }
+.object-canvas-edge-handle:hover { fill: #6b754f; }
+.object-canvas-junction { fill: #455049; stroke: #fff; stroke-width: 1px; }
+.object-canvas-crossing-gap { stroke: var(--artboard, #fff); stroke-width: 5px; }
+.object-canvas-crossing { fill: none; stroke: #455049; stroke-width: 2px; }
 .object-canvas-port { fill: #fff; stroke: #637050; stroke-width: 1.5px; cursor: crosshair; outline: none; }
 .object-canvas-port.is-incompatible { stroke: #77766a; opacity: .43; }
 .object-canvas-port.is-source, .object-canvas-port:focus-visible, .object-canvas-port:hover { fill: #6b754f; stroke: #465032; opacity: 1; }
@@ -122,6 +132,9 @@
   font-size: 12px;
   white-space: nowrap;
 }
+.object-canvas-edge-context { flex-wrap: wrap; max-width: calc(100% - 24px); gap: 4px; padding: 4px 6px; }
+.object-canvas-edge-context select { min-height: 29px; padding: 2px 6px; font-size: 12px; }
+.object-canvas-edge-context button[aria-pressed="true"] { background: var(--accent-quiet); color: var(--accent-hover); }
 .object-canvas-selection-count { padding-inline: 5px; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .object-canvas-save-actions { position: absolute; z-index: 1; top: 12px; right: 12px; display: flex; align-items: center; gap: 7px; }
 .object-canvas-save.button { min-height: 37px; box-shadow: var(--canvas-tool-shadow); white-space: nowrap; }

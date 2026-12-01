@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
-  addNode, alignNodes, canConnect, centerCamera, commitGraph, connectPorts, deleteSelection, graphHistory,
-  graphPoint, marqueeSelection, moveLabel, moveNode, moveNodes, orthogonalRoute, redoGraph, resizeNode, routeEdge, setTag, undoGraph, zoomCamera,
+  addNode, alignNodes, branchFromEdge, canConnect, centerCamera, commitGraph, connectPorts, deleteSelection,
+  edgeDecorations, graphHistory, graphPoint, insertEdgeWaypoint, marqueeSelection, moveEdgeSegment, moveEdgeWaypoint,
+  moveLabel, moveNode, moveNodes, orthogonalRoute, reconnectEdgeEndpoint, redoGraph, removeEdgeWaypoint,
+  resetEdgeRoute, resizeNode, routeEdge, setTag, undoGraph, updateEdgeStyle, zoomCamera,
   type EditorGraph, type GraphEndpoint,
 } from './editorGraph'
 
@@ -103,6 +105,71 @@ describe('object graph edits', () => {
     const branched = commitGraph(undone, setTag(graph, 'c1', 'K-2'));
     expect(branched.future).toHaveLength(0);
     expect(commitGraph(branched, branched.present)).toBe(branched);
+  });
+
+  it('edits segments, inserts/moves/removes waypoints, preserves them on node move, and resets to auto', () => {
+    const shifted = moveEdgeSegment(graph, 'e1', 1, 260);
+    expect(shifted.edges[0].routing).toBe('manual');
+    expect(routeEdge(shifted, shifted.edges[0])).toEqual([[140, 140], [260, 140], [260, 160], [300, 160]]);
+
+    const withWp = insertEdgeWaypoint(shifted, 'e1', [200, 140]);
+    expect(withWp.edges[0].waypoints).toHaveLength(3);
+    const bent = moveEdgeWaypoint(withWp, 'e1', 0, [200, 100], true);
+    const bentRoute = routeEdge(bent, bent.edges[0]);
+    expect(bentRoute[0]).toEqual([140, 140]);
+    expect(bentRoute.at(-1)).toEqual([300, 160]);
+    expect(bentRoute.some(([, y]) => y === 100)).toBe(true);
+
+    const movedNode = moveNode(bent, 'p1', [320, 150]);
+    const movedRoute = routeEdge(movedNode, movedNode.edges[0]);
+    expect(movedRoute[0]).toEqual([140, 140]);
+    expect(movedRoute.at(-1)).toEqual([320, 180]);
+    expect(movedNode.edges[0].routing).toBe('manual');
+
+    const trimmed = removeEdgeWaypoint(bent, 'e1', 0);
+    expect(trimmed.edges[0].waypoints!.length).toBeLessThan(bent.edges[0].waypoints!.length);
+
+    const auto = resetEdgeRoute(bent, 'e1');
+    expect(auto.edges[0].routing).toBeUndefined();
+    expect(auto.edges[0].waypoints).toBeUndefined();
+    expect(routeEdge(auto, auto.edges[0])).toEqual([[140, 140], [220, 140], [220, 160], [300, 160]]);
+  });
+
+  it('reconnects endpoints, creates branches with junction dots, detects crossings, and updates styles', () => {
+    const withPump2 = addNode(graph, 'pump', [330, 300], 'p2');
+    const branched = branchFromEdge(withPump2, 'e1', [220, 150], port('p2', 'in'), 'e2');
+    expect(branched.edges).toHaveLength(2);
+    expect(branched.edges[1].from).toEqual(port('c1', 'out'));
+    expect(branched.edges[1].to).toEqual(port('p2', 'in'));
+    const dec = edgeDecorations(branched);
+    expect(dec.junctions.length).toBeGreaterThanOrEqual(1);
+
+    const reconnected = reconnectEdgeEndpoint(withPump2, 'e1', 'to', port('p2', 'in'));
+    expect(reconnected.edges[0].to).toEqual(port('p2', 'in'));
+
+    const styled = updateEdgeStyle(reconnected, 'e1', { direction: 'both', stroke_width: 3, line_style: 'dashed' });
+    expect(styled.edges[0]).toMatchObject({ direction: 'both', stroke_width: 3, line_style: 'dashed' });
+
+    const crossingGraph: EditorGraph = {
+      viewport: [0, 0, 800, 500],
+      nodes: [
+        { id: 'v1', kind: 'vessel', x: 50, y: 200, width: 100, height: 80, tag: 'V-1' },
+        { id: 'v2', kind: 'vessel', x: 400, y: 200, width: 100, height: 80, tag: 'V-2' },
+        { id: 'p1', kind: 'pump', x: 240, y: 50, width: 60, height: 60, tag: 'P-1' },
+        { id: 'p2', kind: 'pump', x: 240, y: 350, width: 60, height: 60, tag: 'P-2' },
+      ],
+      edges: [
+        { id: 'h', kind: 'process_flow', from: port('v1', 'out'), to: port('v2', 'in') },
+        {
+          id: 'v', kind: 'process_flow', from: port('p1', 'out'), to: port('p2', 'in'),
+          routing: 'manual', waypoints: [[310, 80], [270, 80], [270, 380], [230, 380]],
+        },
+      ],
+    };
+    const crossDec = edgeDecorations(crossingGraph);
+    expect(crossDec.crossings).toHaveLength(1);
+    expect(crossDec.crossings[0].point).toEqual([270, 240]);
+    expect(crossDec.junctions).toEqual([]);
   });
 });
 

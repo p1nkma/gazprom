@@ -36,7 +36,16 @@ GEOMETRY = {
     "polyline": (),
     "text": ("x", "y"),
 }
-EDGE_ATTRIBUTES = STYLE | {"id", "data-role", "data-from", "data-to", "data-direction"}
+EDGE_ATTRIBUTES = STYLE | {
+    "id",
+    "data-role",
+    "data-from",
+    "data-to",
+    "data-direction",
+    "stroke-dasharray",
+}
+LINE_DASHARRAYS = {"solid": None, "dashed": "6 4", "dotted": "2 3"}
+DASHARRAY_TO_STYLE = {value: key for key, value in LINE_DASHARRAYS.items() if value}
 ATTRIBUTES = {
     "g": INHERITED_STYLE | {"id"},
     "rect": STYLE | {"id", "data-role"},
@@ -216,20 +225,117 @@ def serialize_route(points: tuple[Point, ...]) -> str:
     return " ".join(f"{x},{y}" for x, y in points)
 
 
+def _arrow_segments(tip: Point, prev: Point, *, size: float = 7.0, wing: float = 3.2) -> tuple[tuple[Point, Point], tuple[Point, Point]] | None:
+    dx, dy = tip[0] - prev[0], tip[1] - prev[1]
+    length = math.hypot(dx, dy)
+    if length < 1e-6:
+        return None
+    ux, uy = dx / length, dy / length
+    nx, ny = -uy, ux
+    base = (tip[0] - ux * size, tip[1] - uy * size)
+    return (
+        ((base[0] + nx * wing, base[1] + ny * wing), tip),
+        ((base[0] - nx * wing, base[1] - ny * wing), tip),
+    )
+
+
+def _segments(route: tuple[Point, ...]) -> list[tuple[Point, Point]]:
+    return [(route[i], route[i + 1]) for i in range(len(route) - 1)]
+
+
+def _segment_contains(seg: tuple[Point, Point], pt: Point, tol: float = 1e-6) -> bool:
+    (x1, y1), (x2, y2) = seg
+    if abs(y1 - y2) <= tol and abs(pt[1] - y1) <= tol:
+        return min(x1, x2) - tol <= pt[0] <= max(x1, x2) + tol
+    if abs(x1 - x2) <= tol and abs(pt[0] - x1) <= tol:
+        return min(y1, y2) - tol <= pt[1] <= max(y1, y2) + tol
+    return False
+
+
+def _route_decorations(
+    routes: list[tuple[Edge, tuple[Point, ...]]],
+) -> tuple[list[Point], list[Point]]:
+    junctions: list[Point] = []
+    crossings: list[Point] = []
+    for i, (edge_a, route_a) in enumerate(routes):
+        segs_a = _segments(route_a)
+        for edge_b, route_b in routes[i + 1 :]:
+            shared_start = (
+                edge_a.source is not None
+                and edge_b.source is not None
+                and edge_a.source == edge_b.source
+            )
+            shared_end = (
+                edge_a.to is not None
+                and edge_b.to is not None
+                and edge_a.to == edge_b.to
+            )
+            if shared_start or shared_end:
+                for pt in route_b[1:-1]:
+                    if any(_segment_contains(seg, pt) for seg in segs_a) and pt not in junctions:
+                        junctions.append(pt)
+                segs_b = _segments(route_b)
+                for pt in route_a[1:-1]:
+                    if any(_segment_contains(seg, pt) for seg in segs_b) and pt not in junctions:
+                        junctions.append(pt)
+                continue
+            for (ax1, ay1), (ax2, ay2) in segs_a:
+                a_horiz = abs(ay1 - ay2) <= 1e-6
+                a_vert = abs(ax1 - ax2) <= 1e-6
+                if not (a_horiz or a_vert):
+                    continue
+                for (bx1, by1), (bx2, by2) in _segments(route_b):
+                    b_horiz = abs(by1 - by2) <= 1e-6
+                    b_vert = abs(bx1 - bx2) <= 1e-6
+                    if (
+                        a_horiz
+                        and b_vert
+                        and min(ax1, ax2) + 6 < bx1 < max(ax1, ax2) - 6
+                        and min(by1, by2) + 6 < ay1 < max(by1, by2) - 6
+                    ):
+                        pt = (bx1, ay1)
+                        if pt not in crossings:
+                            crossings.append(pt)
+                    elif (
+                        a_vert
+                        and b_horiz
+                        and min(bx1, bx2) + 6 < ax1 < max(bx1, bx2) - 6
+                        and min(ay1, ay2) + 6 < by1 < max(ay1, ay2) - 6
+                    ):
+                        pt = (ax1, by1)
+                        if pt not in crossings:
+                            crossings.append(pt)
+    return junctions, crossings
+
+
 def export_svg(scene: Scene, *, orthogonal_edges: bool = False) -> bytes:
     root = ET.Element(f"{NS}svg", viewBox=" ".join(map(str, scene.viewport)))
     if scene.scope.frame_complete:
         root.set("data-frame-complete", "true")
+    plotted_routes: list[tuple[Edge, tuple[Point, ...]]] = []
     for edge in scene.edges:
         if edge.source is None or edge.to is None:
             raise ValueError("У генерируемой связи должны быть оба конца")
         (x1, y1), (x2, y2) = edge.points
         flow = edge.kind == "process_flow"
+        route = (
+            edge.route
+            if edge.route and len(edge.route) >= 2
+            else (orthogonal_route(*edge.points) if orthogonal_edges else edge.points)
+        )
+        plotted_routes.append((edge, route))
         geometry = (
-            {"points": serialize_route(orthogonal_route(*edge.points)), "fill": "none"}
+            {"points": serialize_route(route), "fill": "none"}
             if orthogonal_edges
             else coordinates(x1=x1, y1=y1, x2=x2, y2=y2)
         )
+        stroke_width = edge.stroke_width if edge.stroke_width is not None else 2
+        stroke_width_str = (
+            str(int(stroke_width))
+            if float(stroke_width).is_integer()
+            else str(stroke_width)
+        )
+        dasharray = LINE_DASHARRAYS.get(edge.line_style or "solid")
         ET.SubElement(
             root,
             f"{NS}polyline" if orthogonal_edges else f"{NS}line",
@@ -239,11 +345,76 @@ def export_svg(scene: Scene, *, orthogonal_edges: bool = False) -> bytes:
                 "data-from": edge.source.node_id,
                 "data-to": edge.to.node_id,
                 "stroke": "#253046",
-                "stroke-width": "2",
-                **({"data-direction": edge.direction} if flow else {}),
+                "stroke-width": stroke_width_str,
+                **({"stroke-dasharray": dasharray} if dasharray else {}),
+                **(
+                    {"data-direction": edge.direction}
+                    if flow or edge.direction != "none"
+                    else {}
+                ),
                 **geometry,
             },
         )
+    if orthogonal_edges and plotted_routes:
+        reserve = len(scene.nodes) * 2 + 10
+        junctions, crossings = _route_decorations(plotted_routes)
+        for pt in crossings:
+            if len(root) + reserve + 4 >= MAX_ELEMENTS:
+                break
+            cx, cy = pt
+            ET.SubElement(
+                root,
+                f"{NS}line",
+                {
+                    **coordinates(x1=cx - 5, y1=cy, x2=cx + 5, y2=cy),
+                    "stroke": "#ffffff",
+                    "stroke-width": "5",
+                },
+            )
+            for p1, p2 in (
+                ((cx - 5, cy), (cx - 5, cy - 4)),
+                ((cx - 5, cy - 4), (cx + 5, cy - 4)),
+                ((cx + 5, cy - 4), (cx + 5, cy)),
+            ):
+                ET.SubElement(
+                    root,
+                    f"{NS}line",
+                    {
+                        **coordinates(x1=p1[0], y1=p1[1], x2=p2[0], y2=p2[1]),
+                        "stroke": "#253046",
+                        "stroke-width": "2",
+                    },
+                )
+        for pt in junctions:
+            if len(root) + reserve + 1 >= MAX_ELEMENTS:
+                break
+            ET.SubElement(
+                root,
+                f"{NS}circle",
+                {**coordinates(cx=pt[0], cy=pt[1], r=3.5), "fill": "#253046"},
+            )
+        for edge, route in plotted_routes:
+            arrows: list[tuple[Point, Point]] = []
+            if edge.direction in {"forward", "both"} and (
+                segs := _arrow_segments(route[-1], route[-2])
+            ):
+                arrows.extend(segs)
+            if edge.direction in {"backward", "both"} and (
+                segs := _arrow_segments(route[0], route[1])
+            ):
+                arrows.extend(segs)
+            for p1, p2 in arrows:
+                if len(root) + reserve + 1 >= MAX_ELEMENTS:
+                    break
+                ET.SubElement(
+                    root,
+                    f"{NS}line",
+                    {
+                        **coordinates(x1=p1[0], y1=p1[1], x2=p2[0], y2=p2[1]),
+                        "stroke": "#253046",
+                        "stroke-width": "2",
+                    },
+                )
     for node in scene.nodes:
         template = CATALOG[node.kind]
         x, y, w, h = node.rendered_bounds
@@ -374,9 +545,13 @@ def validate_element(element: ET.Element) -> tuple[str, tuple[float, ...]]:
         "text-before-edge",
     }:
         raise unsupported("Недопустимое значение dominant-baseline")
+    if "stroke-dasharray" in attributes and attributes["stroke-dasharray"] not in DASHARRAY_TO_STYLE:
+        raise unsupported("Недопустимый тип штриховки линии SVG")
     if "data-direction" in attributes and attributes["data-direction"] not in {
         "none",
         "forward",
+        "backward",
+        "both",
     }:
         raise unsupported("Недопустимое направление линии SVG")
     if not all(key in attributes for key in GEOMETRY[name]):
@@ -530,6 +705,12 @@ def read_edge(
     link_evidence = [evidence(artifact_id, identifier, point_bounds(route))]
     source_node = nodes.get(attrs.get("data-from"))
     target_node = nodes.get(attrs.get("data-to"))
+    stroke_width = number(attrs["stroke-width"]) if "stroke-width" in attrs else None
+    line_style = (
+        DASHARRAY_TO_STYLE[attrs["stroke-dasharray"]]
+        if "stroke-dasharray" in attrs
+        else None
+    )
     if attrs["data-role"] == "process-flow":
         return Edge(
             id=identifier,
@@ -538,6 +719,9 @@ def read_edge(
             to=endpoint(target_node, "in", points[1]),
             direction=attrs.get("data-direction", "forward"),
             points=points,
+            route=route if len(route) > 2 else None,
+            stroke_width=stroke_width,
+            line_style=line_style,
             evidence=link_evidence,
         )
 
@@ -558,14 +742,20 @@ def read_edge(
         endpoint(source_node, source_port, points[1]),
         endpoint(target_node, target_port, points[0]),
     )
+    ordered_route = route
     if sum(map(bool, reverse)) > sum(map(bool, forward)):
         forward = reverse
         points = (points[1], points[0])
+        ordered_route = tuple(reversed(route))
     return Edge(
         id=identifier,
         source=forward[0],
         to=forward[1],
+        direction=attrs.get("data-direction", "none"),
         points=points,
+        route=ordered_route if len(ordered_route) > 2 else None,
+        stroke_width=stroke_width,
+        line_style=line_style,
         evidence=link_evidence,
     )
 

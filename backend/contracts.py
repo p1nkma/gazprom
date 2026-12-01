@@ -151,8 +151,11 @@ class Edge(BaseModel):
     kind: Literal["instrument_attachment", "process_flow"] = "instrument_attachment"
     source: Endpoint | None = Field(alias="from")
     to: Endpoint | None
-    direction: Literal["none", "forward"] = "none"
+    direction: Literal["none", "forward", "backward", "both"] = "none"
     points: tuple[Point, Point]
+    route: tuple[Point, ...] | None = None
+    stroke_width: float | None = None
+    line_style: Literal["solid", "dashed", "dotted"] | None = None
     evidence: list[Evidence]
 
 

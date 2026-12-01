@@ -142,6 +142,136 @@ try {
   await catalog.getByRole("button", { name: "Развернуть", exact: true }).waitFor();
   await catalog.getByRole("button", { name: "Закрыть библиотеку", exact: true }).click();
 
+  await button("Новый лист").click();
+  await create("Название листа", "Лист соединений");
+  await editor.waitFor();
+  await button("Быстрая библиотека УГО").click();
+  await catalog.getByRole("button", { name: "Развернуть", exact: true }).click();
+  await catalog.getByRole("button", { name: "Колонна", exact: true }).click();
+  await catalog.getByRole("button", { name: "Вставить на лист", exact: true }).click();
+  await catalog.getByRole("button", { name: "Ёмкость", exact: true }).click();
+  await catalog.getByRole("button", { name: "Вставить на лист", exact: true }).click();
+  await catalog.getByRole("button", { name: "Насос", exact: true }).click();
+  await catalog.getByRole("button", { name: "Вставить на лист", exact: true }).click();
+  await catalog.getByRole("button", { name: "Закрыть библиотеку", exact: true }).click();
+  await button("Показать весь лист").click();
+
+  const colBox = await editor.locator('[data-node-id][data-kind="column"]').boundingBox();
+  const vesselBox = await editor.locator('[data-node-id][data-kind="vessel"]').boundingBox();
+  const pumpBox = await editor.locator('[data-node-id][data-kind="pump"]').boundingBox();
+  assert.ok(colBox && vesselBox && pumpBox);
+  await page.mouse.move(vesselBox.x + vesselBox.width / 2, vesselBox.y + vesselBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(vesselBox.x + vesselBox.width / 2 + 120, vesselBox.y + vesselBox.height / 2 - 70, { steps: 6 });
+  await page.mouse.up();
+  await page.mouse.move(pumpBox.x + pumpBox.width / 2, pumpBox.y + pumpBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(pumpBox.x + pumpBox.width / 2 + 120, pumpBox.y + pumpBox.height / 2 + 110, { steps: 6 });
+  await page.mouse.up();
+
+  const colHoverBox = await editor.locator('[data-node-id][data-kind="column"]').boundingBox();
+  await page.mouse.move(colHoverBox.x + colHoverBox.width / 2, colHoverBox.y + colHoverBox.height / 2);
+  const colOutPort = await editor.getByRole("button", { name: /K-1 · Выход/ }).boundingBox();
+  assert.ok(colOutPort);
+  await page.mouse.move(colOutPort.x + colOutPort.width / 2, colOutPort.y + colOutPort.height / 2);
+  await page.mouse.down();
+  const vesselHoverBox = await editor.locator('[data-node-id][data-kind="vessel"]').boundingBox();
+  const vesselInTarget = { x: vesselHoverBox.x, y: vesselHoverBox.y + vesselHoverBox.height / 2 };
+  await page.mouse.move(vesselInTarget.x, vesselInTarget.y, { steps: 8 });
+  await page.mouse.up();
+  await editor.locator("[data-edge-id]").waitFor();
+  assert.equal(await editor.locator("[data-edge-id]").count(), 1);
+
+  const flowEdge = editor.locator("[data-edge-id]").first();
+  await flowEdge.focus();
+  await flowEdge.press("Enter");
+  const edgeContext = page.getByRole("group", { name: "Действия с выбранной связью" });
+  await edgeContext.waitFor();
+  const autoPoints = await flowEdge.locator(".object-canvas-edge-line").getAttribute("points");
+  const seg1 = await flowEdge.locator('[data-segment-index="1"]').boundingBox();
+  assert.ok(seg1);
+  await page.mouse.move(seg1.x + seg1.width / 2, seg1.y + seg1.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(seg1.x + seg1.width / 2 + 30, seg1.y + seg1.height / 2, { steps: 5 });
+  await page.mouse.up();
+  assert.equal(await flowEdge.getAttribute("data-routing"), "manual");
+  const manualPoints = await flowEdge.locator(".object-canvas-edge-line").getAttribute("points");
+  assert.notEqual(manualPoints, autoPoints);
+
+  const seg0 = await flowEdge.locator('[data-segment-index="0"]').boundingBox();
+  await page.mouse.dblclick(seg0.x + seg0.width / 2, seg0.y + seg0.height / 2);
+  const wpHandles = editor.locator(`[data-handle-edge-id][data-waypoint-index]`);
+  const wpCountAfterAdd = await wpHandles.count();
+  assert.ok(wpCountAfterAdd >= 3);
+  await wpHandles.first().click();
+  await edgeContext.getByRole("button", { name: "Удалить точку" }).click();
+  assert.equal(await wpHandles.count(), wpCountAfterAdd - 1);
+  await button("Отменить действие").click();
+  assert.equal(await wpHandles.count(), wpCountAfterAdd);
+  await edgeContext.getByRole("button", { name: "Автомаршрут" }).click();
+  assert.equal(await flowEdge.getAttribute("data-routing"), "auto");
+  await button("Отменить действие").click();
+  assert.equal(await flowEdge.getAttribute("data-routing"), "manual");
+
+  await edgeContext.getByRole("button", { name: "Ответвление" }).click();
+  await editor.getByRole("button", { name: /P-1 · Вход/ }).click({ force: true });
+  assert.equal(await editor.locator("[data-edge-id]").count(), 2);
+  assert.ok((await editor.locator(".object-canvas-junction").count()) >= 1);
+
+  await button("Быстрая библиотека УГО").click();
+  await catalog.getByRole("button", { name: "Ёмкость", exact: true }).click();
+  await catalog.getByRole("button", { name: "Вставить на лист", exact: true }).click();
+  await catalog.getByRole("button", { name: "Закрыть библиотеку", exact: true }).click();
+  await button("Показать весь лист").click();
+  const branchEdge = editor.locator("[data-edge-id]").nth(1);
+  await branchEdge.focus();
+  await branchEdge.press("Enter");
+  const branchBeforeReconnect = await branchEdge.locator(".object-canvas-edge-line").getAttribute("points");
+  const v2Box = await editor.locator('[data-node-id][data-kind="vessel"]').nth(1).locator(".object-canvas-shape").boundingBox();
+  const toHandle = await editor.locator('[data-edge-handle="to"]').boundingBox();
+  assert.ok(toHandle && v2Box);
+  await page.mouse.move(toHandle.x + toHandle.width / 2, toHandle.y + toHandle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(v2Box.x, v2Box.y + v2Box.height / 2, { steps: 8 });
+  await page.mouse.up();
+  assert.notEqual(await branchEdge.locator(".object-canvas-edge-line").getAttribute("points"), branchBeforeReconnect);
+  await button("Отменить действие").click();
+  assert.equal(await branchEdge.locator(".object-canvas-edge-line").getAttribute("points"), branchBeforeReconnect);
+
+  const mainFlow = editor.locator("[data-edge-id]").first();
+  await mainFlow.focus();
+  await mainFlow.press("Enter");
+  await edgeContext.getByLabel("Направление стрелки").selectOption("both");
+  await edgeContext.getByLabel("Толщина линии").selectOption("3");
+  await edgeContext.getByLabel("Тип линии").selectOption("dashed");
+
+  const colNow = await editor.locator('[data-node-id][data-kind="column"]').boundingBox();
+  await page.mouse.move(colNow.x + colNow.width / 2, colNow.y + colNow.height * 0.6);
+  await page.mouse.down();
+  await page.mouse.move(colNow.x + colNow.width / 2 - 20, colNow.y + colNow.height * 0.6 + 20, { steps: 5 });
+  await page.mouse.up();
+  assert.equal(await mainFlow.getAttribute("data-routing"), "manual");
+
+  const savedRoutes = await save();
+  const savedRoutesGraph = await (await page.request.get(`/api/v1/versions/${savedRoutes.id}/editor`)).json();
+  assert.equal(savedRoutesGraph.edges.length, 2);
+  assert.equal(savedRoutesGraph.edges[0].routing, "manual");
+  assert.ok(savedRoutesGraph.edges[0].waypoints.length >= 2);
+  assert.equal(savedRoutesGraph.edges[0].direction, "both");
+  assert.equal(savedRoutesGraph.edges[0].stroke_width, 3);
+  assert.equal(savedRoutesGraph.edges[0].line_style, "dashed");
+  const savedRoutesSvg = await (await page.request.get(savedRoutes.source_artifact.href)).text();
+  assert.match(savedRoutesSvg, /stroke-dasharray="6 4"/);
+  assert.match(savedRoutesSvg, /data-direction="both"/);
+
+  await page.reload();
+  await editor.waitFor();
+  await editor.locator("[data-edge-id]").first().waitFor();
+  assert.equal(await editor.locator("[data-edge-id]").count(), 2);
+  assert.equal(await editor.locator("[data-edge-id]").first().getAttribute("data-routing"), "manual");
+  assert.ok((await editor.locator(".object-canvas-junction").count()) >= 1);
+  console.log("Соединения: hover-порты, drag-соединение, перегибы, ветвление, стили, перенос и сохранение.");
+
   await upload(resolve("../fixtures/demo-1/column-100x40.svg"), "Учебный файл");
   await page.getByText("Просмотр и аудит сохранённой схемы", { exact: true }).waitFor();
   const viewerTools = page.getByRole("group", { name: "Инструменты просмотра", exact: true });
