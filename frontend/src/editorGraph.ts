@@ -1,6 +1,15 @@
+import type { ComponentDefinition } from './api';
+
 export type Point = [number, number];
 export type GraphBounds = [number, number, number, number];
 export type SymbolKind = 'column' | 'vessel' | 'pump' | 'level_indicator' | 'pressure_indicator';
+
+export interface GraphPortSpec {
+  id: string;
+  rx: number;
+  ry: number;
+  kind?: 'process' | 'instrument';
+}
 
 export interface GraphNode {
   id: string;
@@ -11,6 +20,9 @@ export interface GraphNode {
   height: number;
   tag: string;
   label?: Point | null;
+  component_id?: string;
+  custom_ports?: GraphPortSpec[];
+  svg_markup?: string;
 }
 
 export interface GraphEndpoint {
@@ -58,6 +70,7 @@ export const ZOOM_STEPS = [
 export const MAX_NODES = 200;
 export const MAX_EDGES = 400;
 export const UGO_DRAG_TYPE = 'application/x-case8-ugo';
+export const COMPONENT_DRAG_TYPE = 'application/x-case8-component';
 const MAX_HISTORY = 80;
 
 export const symbols: Record<SymbolKind, { name: string; tag: string; size: Point; fill: string; circular?: true }> = {
@@ -89,8 +102,26 @@ export function labelPoint(node: GraphNode): Point {
   return node.label ?? [node.x + node.width / 2, node.y + node.height / 2];
 }
 
+export function componentPortsToGraphPorts(component: ComponentDefinition): GraphPortSpec[] {
+  const [, , rawW, rawH] = component.bounds;
+  const w = rawW > 0 ? rawW : 1;
+  const h = rawH > 0 ? rawH : 1;
+  return component.ports.map((port) => ({
+    id: port.id,
+    rx: clamp(Math.round((port.point[0] / w) * 1e6) / 1e6, 0, 1),
+    ry: clamp(Math.round((port.point[1] / h) * 1e6) / 1e6, 0, 1),
+    kind: port.kind ?? 'process',
+  }));
+}
+
 export function nodePorts(node: GraphNode): { id: string; point: Point }[] {
-  const { kind, x, y, width, height } = node;
+  const { kind, x, y, width, height, custom_ports } = node;
+  if (custom_ports) {
+    return custom_ports.map((port) => ({
+      id: port.id,
+      point: [x + port.rx * width, y + port.ry * height],
+    }));
+  }
   if (kind === 'level_indicator') return [{ id: 'signal', point: [x, y + height / 2] }];
   if (kind === 'pressure_indicator') return [{ id: 'attachment', point: [x, y + height / 2] }];
   return [
@@ -170,15 +201,46 @@ export function sameEndpoint(first: GraphEndpoint, second: GraphEndpoint): boole
   return first.node_id === second.node_id && first.port_id === second.port_id;
 }
 
+function standardPortRole(node: GraphNode, portId: string): { kind: 'process' | 'instrument'; role: 'in' | 'out' | 'tap' | 'instrument' } | undefined {
+  if (node.kind === 'level_indicator') return portId === 'signal' ? { kind: 'instrument', role: 'instrument' } : undefined;
+  if (node.kind === 'pressure_indicator') return portId === 'attachment' ? { kind: 'instrument', role: 'instrument' } : undefined;
+  if (portId === 'in') return { kind: 'process', role: 'in' };
+  if (portId === 'out') return { kind: 'process', role: 'out' };
+  const tap = node.kind === 'column' ? 'level-tap' : 'attachment';
+  return portId === tap ? { kind: 'instrument', role: 'tap' } : undefined;
+}
+
 function attachmentKind(from: GraphNode, fromPort: string, to: GraphNode, toPort: string): GraphEdge['kind'] | undefined {
-  if (fromPort === 'out' && toPort === 'in') return 'process_flow';
-  const equipmentPort = from.kind === 'column' ? 'level-tap' : 'attachment';
-  const instrumentPort = to.kind === 'level_indicator' ? 'signal' : 'attachment';
-  if (from.kind !== 'level_indicator' && from.kind !== 'pressure_indicator'
-    && (to.kind === 'level_indicator' || to.kind === 'pressure_indicator')
-    && fromPort === equipmentPort && toPort === instrumentPort) {
-    return 'instrument_attachment';
+  if (!from.custom_ports && !to.custom_ports) {
+    if (fromPort === 'out' && toPort === 'in') return 'process_flow';
+    const equipmentPort = from.kind === 'column' ? 'level-tap' : 'attachment';
+    const instrumentPort = to.kind === 'level_indicator' ? 'signal' : 'attachment';
+    if (from.kind !== 'level_indicator' && from.kind !== 'pressure_indicator'
+      && (to.kind === 'level_indicator' || to.kind === 'pressure_indicator')
+      && fromPort === equipmentPort && toPort === instrumentPort) {
+      return 'instrument_attachment';
+    }
+    return undefined;
   }
+
+  const fromCustom = from.custom_ports?.find((p) => p.id === fromPort);
+  const toCustom = to.custom_ports?.find((p) => p.id === toPort);
+  const fromStd = from.custom_ports ? undefined : standardPortRole(from, fromPort);
+  const toStd = to.custom_ports ? undefined : standardPortRole(to, toPort);
+  if ((from.custom_ports && !fromCustom) || (!from.custom_ports && !fromStd)) return undefined;
+  if ((to.custom_ports && !toCustom) || (!to.custom_ports && !toStd)) return undefined;
+
+  const fromKind = fromCustom ? (fromCustom.kind ?? 'process') : fromStd!.kind;
+  const toKind = toCustom ? (toCustom.kind ?? 'process') : toStd!.kind;
+  if (fromKind === 'process' && toKind === 'process') {
+    if (!from.custom_ports && fromStd!.role !== 'out') return undefined;
+    if (!to.custom_ports && toStd!.role !== 'in') return undefined;
+    return 'process_flow';
+  }
+  if (!from.custom_ports && fromStd!.role !== 'tap') return undefined;
+  if (!to.custom_ports && toStd!.role !== 'instrument') return undefined;
+  if (from.custom_ports && to.custom_ports && fromKind === 'instrument' && toKind === 'process') return undefined;
+  return 'instrument_attachment';
 }
 
 function connection(graph: EditorGraph, first: GraphEndpoint, second: GraphEndpoint): Omit<GraphEdge, 'id'> | undefined {
@@ -206,20 +268,64 @@ export function connectPorts(graph: EditorGraph, first: GraphEndpoint, second: G
   return edge ? { ...graph, edges: [...graph.edges, { id, ...edge }] } : graph;
 }
 
-export function addNode(graph: EditorGraph, kind: SymbolKind, center: Point, id: string): EditorGraph {
-  if (graph.nodes.length >= MAX_NODES) return graph;
+function nextUniqueTag(usedTags: Set<string>, prefix: string, startIndex = 1): string {
+  const safePrefix = prefix.slice(0, 26) || 'U';
+  let index = Math.max(1, startIndex);
+  while (usedTags.has(`${safePrefix}-${index}`)) index += 1;
+  const tag = `${safePrefix}-${index}`;
+  usedTags.add(tag);
+  return tag;
+}
+
+function placeNodeInViewport(
+  graph: EditorGraph,
+  size: Point,
+  circular: boolean,
+  prefix: string,
+  center: Point,
+): { x: number; y: number; width: number; height: number; tag: string } | undefined {
+  if (graph.nodes.length >= MAX_NODES) return undefined;
   const [left, top, sheetWidth, sheetHeight] = graph.viewport;
-  const { tag: prefix, size, circular } = symbols[kind];
   const ratio = Math.min(1, sheetWidth / size[0], sheetHeight / size[1]);
-  const [width, height] = size.map((dimension) => dimension * ratio);
+  const width = size[0] * ratio;
+  const height = size[1] * ratio;
   const minimum = circular ? 0.002 : 0.001;
-  if (width < minimum || height < minimum) return graph;
+  if (width < minimum || height < minimum) return undefined;
   const tags = new Set(graph.nodes.map(({ tag }) => tag));
-  let index = 1;
-  while (tags.has(`${prefix}-${index}`)) index += 1;
+  const tag = nextUniqueTag(tags, prefix);
   const x = clamp(center[0] - width / 2, left, left + sheetWidth - width);
   const y = clamp(center[1] - height / 2, top, top + sheetHeight - height);
-  return { ...graph, nodes: [...graph.nodes, { id, kind, x, y, width, height, tag: `${prefix}-${index}` }] };
+  return { x, y, width, height, tag };
+}
+
+export function addNode(graph: EditorGraph, kind: SymbolKind, center: Point, id: string): EditorGraph {
+  const { tag: prefix, size, circular } = symbols[kind];
+  const placement = placeNodeInViewport(graph, size, Boolean(circular), prefix, center);
+  if (!placement) return graph;
+  return { ...graph, nodes: [...graph.nodes, { id, kind, ...placement }] };
+}
+
+export function addComponentNode(
+  graph: EditorGraph,
+  component: ComponentDefinition,
+  center: Point,
+  id: string,
+): EditorGraph {
+  const [, , rawW, rawH] = component.bounds;
+  const fallbackSize = symbols[component.base_kind].size;
+  const size: Point = [rawW > 0 ? rawW : fallbackSize[0], rawH > 0 ? rawH : fallbackSize[1]];
+  const placement = placeNodeInViewport(graph, size, false, symbols[component.base_kind].tag, center);
+  if (!placement) return graph;
+  const customPorts = componentPortsToGraphPorts(component);
+  const node: GraphNode = {
+    id,
+    kind: component.base_kind,
+    ...placement,
+    component_id: component.id,
+    ...(customPorts.length ? { custom_ports: customPorts } : {}),
+    ...(component.svg_markup ? { svg_markup: component.svg_markup } : {}),
+  };
+  return { ...graph, nodes: [...graph.nodes, node] };
 }
 
 function updateNode(graph: EditorGraph, id: string, update: (node: GraphNode) => GraphNode): EditorGraph {
@@ -349,12 +455,64 @@ export function resizeNode(graph: EditorGraph, id: string, dimensions: Point): E
   if (!node) return graph;
   const [width, height] = dimensions;
   const [left, top, sheetWidth, sheetHeight] = graph.viewport;
-  const circular = symbols[node.kind].circular;
+  const isCustom = Boolean(node.component_id || node.svg_markup || node.custom_ports);
+  const circular = !isCustom && Boolean(symbols[node.kind].circular);
   const minimum = circular ? 0.002 : 0.001;
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < minimum || height < minimum
     || (circular && width !== height) || node.x + width > left + sheetWidth || node.y + height > top + sheetHeight
     || (width === node.width && height === node.height)) return graph;
   return replaceNodes(graph, new Map([[id, { ...node, width, height }]]));
+}
+
+export function duplicateSelection(
+  graph: EditorGraph,
+  selectedIds: string[],
+  makeId: (prefix: 'node' | 'edge') => string,
+): { graph: EditorGraph; ids: string[] } {
+  const selectedSet = new Set(selectedIds);
+  const availableNodes = MAX_NODES - graph.nodes.length;
+  const sourceNodes = graph.nodes.filter((node) => selectedSet.has(node.id)).slice(0, Math.max(0, availableNodes));
+  if (!sourceNodes.length) return { graph, ids: [] };
+
+  const limits = sourceNodes.map((node) => translationLimits(graph, node));
+  const dx = clamp(30, Math.max(...limits.map((l) => l.minX)), Math.min(...limits.map((l) => l.maxX)));
+  const dy = clamp(30, Math.max(...limits.map((l) => l.minY)), Math.min(...limits.map((l) => l.maxY)));
+
+  const usedTags = new Set(graph.nodes.map((node) => node.tag));
+  const idMap = new Map<string, string>();
+  const newNodes: GraphNode[] = sourceNodes.map((node) => {
+    const newId = makeId('node');
+    idMap.set(node.id, newId);
+    const match = node.tag.match(/^(.*)-(\d+)$/);
+    const tag = match
+      ? nextUniqueTag(usedTags, match[1], Number(match[2]) + 1)
+      : nextUniqueTag(usedTags, node.tag, 2);
+    const cloned = translatedNode({ ...node, id: newId, tag }, dx, dy);
+    return node.custom_ports
+      ? { ...cloned, custom_ports: node.custom_ports.map((port) => ({ ...port })) }
+      : cloned;
+  });
+
+  const availableEdges = Math.max(0, MAX_EDGES - graph.edges.length);
+  const newEdges: GraphEdge[] = graph.edges
+    .filter((edge) => idMap.has(edge.from.node_id) && idMap.has(edge.to.node_id))
+    .slice(0, availableEdges)
+    .map((edge) => ({
+      ...edge,
+      id: makeId('edge'),
+      from: { node_id: idMap.get(edge.from.node_id)!, port_id: edge.from.port_id },
+      to: { node_id: idMap.get(edge.to.node_id)!, port_id: edge.to.port_id },
+      ...(edge.waypoints ? { waypoints: edge.waypoints.map(([wx, wy]): Point => [wx + dx, wy + dy]) } : {}),
+    }));
+
+  return {
+    graph: {
+      ...graph,
+      nodes: [...graph.nodes, ...newNodes],
+      edges: [...graph.edges, ...newEdges],
+    },
+    ids: newNodes.map((node) => node.id),
+  };
 }
 
 export function moveLabel(graph: EditorGraph, id: string, position: Point | null): EditorGraph {

@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import type { ComponentDefinition } from './api'
 import {
-  addNode, alignNodes, branchFromEdge, canConnect, centerCamera, commitGraph, connectPorts, deleteSelection,
-  edgeDecorations, formatZoomPercent, graphHistory, graphPoint, insertEdgeWaypoint, marqueeSelection, moveEdgeSegment,
-  moveEdgeWaypoint, moveLabel, moveNode, moveNodes, nextZoomStep, orthogonalRoute, reconnectEdgeEndpoint, redoGraph,
-  removeEdgeWaypoint, resetEdgeRoute, resizeNode, routeEdge, setTag, undoGraph, updateEdgeStyle, zoomCamera,
-  zoomToScale,
+  addComponentNode, addNode, alignNodes, branchFromEdge, canConnect, centerCamera, commitGraph,
+  componentPortsToGraphPorts, connectPorts, deleteSelection, duplicateSelection, edgeDecorations,
+  formatZoomPercent, graphHistory, graphPoint, insertEdgeWaypoint, marqueeSelection, moveEdgeSegment,
+  moveEdgeWaypoint, moveLabel, moveNode, moveNodes, nextZoomStep, nodePorts, orthogonalRoute,
+  reconnectEdgeEndpoint, redoGraph, removeEdgeWaypoint, resetEdgeRoute, resizeNode, routeEdge, setTag,
+  undoGraph, updateEdgeStyle, zoomCamera, zoomToScale,
   type EditorGraph, type GraphEndpoint,
 } from './editorGraph'
 
@@ -212,5 +214,120 @@ describe('canvas geometry', () => {
     expect(formatZoomPercent(0.333)).toBe('33%');
     expect(formatZoomPercent(0.005)).toBe('0,5%');
     expect(formatZoomPercent(0.00001)).toBe('0,01%');
+  });
+});
+
+describe('custom components and selection duplication', () => {
+  const customComponent: ComponentDefinition = {
+    schema_version: '1.0',
+    id: 'edu.hx.v1',
+    ugo_id: 'edu.hx.v1',
+    name: 'Теплообменник',
+    type_label: 'Кожухотрубный теплообменник',
+    category: 'Аппараты',
+    description: 'Аппарат теплообмена',
+    version: '1.0',
+    author: 'ОмГТУ',
+    origin: 'library',
+    readonly: true,
+    derived_from_id: null,
+    base_kind: 'pump',
+    element: 'custom',
+    bounds: [0, 0, 80, 60],
+    fill: '#e6eff6',
+    svg_markup: '<g><circle cx="48" cy="40" r="24"/></g>',
+    ports: [
+      { id: 'feed', name: 'Вход', point: [0, 30], direction: 'in', kind: 'process' },
+      { id: 'prod', name: 'Выход', point: [80, 30], direction: 'out', kind: 'process' },
+      { id: 'tap', name: 'КИП', point: [40, 0], direction: 'control', kind: 'instrument' },
+    ],
+    rules_note: '',
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+  };
+
+  it('resolves nodePorts from custom_ports proportionally to node bounds', () => {
+    const specs = componentPortsToGraphPorts(customComponent);
+    expect(specs).toEqual([
+      { id: 'feed', rx: 0, ry: 0.5, kind: 'process' },
+      { id: 'prod', rx: 1, ry: 0.5, kind: 'process' },
+      { id: 'tap', rx: 0.5, ry: 0, kind: 'instrument' },
+    ]);
+
+    const customNode = {
+      id: 'hx1',
+      kind: 'pump' as const,
+      x: 100,
+      y: 200,
+      width: 120,
+      height: 80,
+      tag: 'P-10',
+      component_id: 'edu.hx.v1',
+      custom_ports: specs,
+      svg_markup: customComponent.svg_markup ?? undefined,
+    };
+    expect(nodePorts(customNode)).toEqual([
+      { id: 'feed', point: [100, 240] },
+      { id: 'prod', point: [220, 240] },
+      { id: 'tap', point: [160, 200] },
+    ]);
+  });
+
+  it('inserts a custom component via addComponentNode and allows non-square resizing', () => {
+    const inserted = addComponentNode(graph, customComponent, [500, 300], 'hx-new');
+    const node = inserted.nodes.at(-1)!;
+    expect(node).toMatchObject({
+      id: 'hx-new',
+      kind: 'pump',
+      x: 460,
+      y: 270,
+      width: 80,
+      height: 60,
+      tag: 'P-2',
+      component_id: 'edu.hx.v1',
+      svg_markup: customComponent.svg_markup,
+    });
+    expect(node.custom_ports).toHaveLength(3);
+
+    const resized = resizeNode(inserted, 'hx-new', [120, 70]);
+    expect(resized.nodes.at(-1)).toMatchObject({ width: 120, height: 70 });
+
+    const connected = connectPorts(resized, port('c1', 'out'), port('hx-new', 'feed'), 'e-hx');
+    expect(connected.edges.at(-1)).toEqual({
+      id: 'e-hx',
+      kind: 'process_flow',
+      from: port('c1', 'out'),
+      to: port('hx-new', 'feed'),
+    });
+  });
+
+  it('duplicates selected nodes and internal edges offset inside the sheet with unique tags', () => {
+    let counter = 0;
+    const makeId = (prefix: 'node' | 'edge') => `${prefix}-dup-${++counter}`;
+    const { graph: dupGraph, ids } = duplicateSelection(graph, ['c1', 'p1'], makeId);
+    expect(ids).toHaveLength(2);
+    expect(dupGraph.nodes).toHaveLength(5);
+    expect(dupGraph.edges).toHaveLength(2);
+
+    const dupC1 = dupGraph.nodes.find((n) => n.id === ids[0])!;
+    const dupP1 = dupGraph.nodes.find((n) => n.id === ids[1])!;
+    expect(dupC1).toMatchObject({ x: 130, y: 110, label: [150, 90], tag: 'K-2' });
+    expect(dupP1).toMatchObject({ x: 330, y: 160, tag: 'P-2' });
+    expect(dupGraph.edges[1]).toMatchObject({
+      kind: 'process_flow',
+      from: { node_id: dupC1.id, port_id: 'out' },
+      to: { node_id: dupP1.id, port_id: 'in' },
+    });
+
+    const edgeToOutside = connectPorts(graph, port('c1', 'level-tap'), port('l1', 'signal'), 'e-ext');
+    const partial = duplicateSelection(edgeToOutside, ['c1'], makeId);
+    expect(partial.ids).toHaveLength(1);
+    expect(partial.graph.edges).toHaveLength(edgeToOutside.edges.length);
+
+    const nearCorner = addNode(graph, 'pump', [800, 520], 'edge-p');
+    const clamped = duplicateSelection(nearCorner, ['edge-p'], makeId);
+    const clampedNode = clamped.graph.nodes.find((n) => n.id === clamped.ids[0])!;
+    expect(clampedNode.x + clampedNode.width).toBeLessThanOrEqual(810);
+    expect(clampedNode.y + clampedNode.height).toBeLessThanOrEqual(520);
   });
 });

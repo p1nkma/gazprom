@@ -75,6 +75,9 @@ CREATE TABLE IF NOT EXISTS workspace_replays(
     scope TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, response TEXT NOT NULL,
     PRIMARY KEY(scope, key)
 );
+CREATE TABLE IF NOT EXISTS custom_components(
+    id TEXT PRIMARY KEY, data TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS ws_chats_project ON chats(project_id);
 CREATE INDEX IF NOT EXISTS ws_documents_project ON documents(project_id);
 CREATE INDEX IF NOT EXISTS ws_versions_document ON versions(document_id);

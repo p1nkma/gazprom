@@ -41,20 +41,48 @@ EDGE_ATTRIBUTES = STYLE | {
     "data-role",
     "data-from",
     "data-to",
+    "data-from-port",
+    "data-to-port",
     "data-direction",
     "stroke-dasharray",
 }
 LINE_DASHARRAYS = {"solid": None, "dashed": "6 4", "dotted": "2 3"}
 DASHARRAY_TO_STYLE = {value: key for key, value in LINE_DASHARRAYS.items() if value}
+COMPONENT_NODE_ATTRS = {"data-component-id", "data-ports", "data-fill"}
 ATTRIBUTES = {
-    "g": INHERITED_STYLE | {"id"},
-    "rect": STYLE | {"id", "data-role"},
-    "circle": STYLE | {"id", "data-role"},
+    "g": INHERITED_STYLE | {"id", "data-ugo-visual"},
+    "rect": STYLE | {"id", "data-role"} | COMPONENT_NODE_ATTRS,
+    "circle": STYLE | {"id", "data-role"} | COMPONENT_NODE_ATTRS,
     "line": EDGE_ATTRIBUTES,
     "polyline": EDGE_ATTRIBUTES | {"points"},
     "text": INHERITED_STYLE | {"id", "data-for", "data-role"},
 }
+VISUAL_TAGS = {"g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon"}
+VISUAL_COMMON_ATTRS = {
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-width",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-dasharray",
+    "stroke-opacity",
+    "opacity",
+    "transform",
+}
+VISUAL_TAG_ATTRS = {
+    "g": VISUAL_COMMON_ATTRS | {"data-ugo-visual"},
+    "path": VISUAL_COMMON_ATTRS | {"d"},
+    "rect": VISUAL_COMMON_ATTRS | {"x", "y", "width", "height", "rx", "ry"},
+    "circle": VISUAL_COMMON_ATTRS | {"cx", "cy", "r"},
+    "ellipse": VISUAL_COMMON_ATTRS | {"cx", "cy", "rx", "ry"},
+    "line": VISUAL_COMMON_ATTRS | {"x1", "y1", "x2", "y2"},
+    "polyline": VISUAL_COMMON_ATTRS | {"points"},
+    "polygon": VISUAL_COMMON_ATTRS | {"points"},
+}
 IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
+COMPONENT_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 NUMBER = re.compile(r"[+-]?(?:[0-9]*\.[0-9]+|[0-9]+\.?)(?:[Ee][+-]?[0-9]+)?")
 COLOR = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})|none")
 FONT_FAMILY = re.compile(r"[A-Za-zА-Яа-яЁё0-9 ,'\"._-]{1,80}")
@@ -308,10 +336,68 @@ def _route_decorations(
     return junctions, crossings
 
 
-def export_svg(scene: Scene, *, orthogonal_edges: bool = False) -> bytes:
+def serialize_ports(ports: list[Port], bounds: Bounds) -> str:
+    x, y, w, h = bounds
+    return ";".join(
+        f"{p.id}:{(p.point[0] - x) / w},{(p.point[1] - y) / h}" for p in ports
+    )
+
+
+def parse_ports(raw: str, local_bounds: Bounds, matrix: Matrix) -> list[Port]:
+    if not raw.strip():
+        return []
+    lx, ly, lw, lh = local_bounds
+    result: list[Port] = []
+    for item in raw.split(";"):
+        if ":" not in item:
+            raise unsupported("Некорректный формат портов компонента SVG")
+        pid, coords = item.split(":", 1)
+        if not IDENTIFIER.fullmatch(pid) or "," not in coords:
+            raise unsupported("Некорректный идентификатор или координаты порта SVG")
+        rx_raw, ry_raw = coords.split(",", 1)
+        rx, ry = number(rx_raw), number(ry_raw)
+        result.append(Port(id=pid, point=transformed((lx + rx * lw, ly + ry * lh), matrix)))
+    return result
+
+
+def _append_visual_markup(parent: ET.Element, markup: str) -> None:
+    try:
+        parsed = SafeET.fromstring(
+            markup, forbid_dtd=True, forbid_entities=True, forbid_external=True
+        )
+    except (DefusedXmlException, ET.ParseError) as exc:
+        raise unsupported("Некорректная SVG-разметка компонента") from exc
+
+    def _copy(src: ET.Element, dst_parent: ET.Element) -> None:
+        local = src.tag.rsplit("}", 1)[-1]
+        if local not in VISUAL_TAGS:
+            return
+        allowed = VISUAL_TAG_ATTRS[local]
+        attrs = {k: v for k, v in src.attrib.items() if k in allowed}
+        node = ET.SubElement(dst_parent, f"{NS}{local}", attrs)
+        for child in src:
+            _copy(child, node)
+
+    _copy(parsed, parent)
+
+
+def export_svg(
+    scene: Scene,
+    *,
+    orthogonal_edges: bool = False,
+    custom_markups: dict[str, str] | None = None,
+) -> bytes:
     root = ET.Element(f"{NS}svg", viewBox=" ".join(map(str, scene.viewport)))
     if scene.scope.frame_complete:
         root.set("data-frame-complete", "true")
+    node_map = {node.id: node for node in scene.nodes}
+    custom_node_ids = {
+        node.id
+        for node in scene.nodes
+        if (custom_markups and node.id in custom_markups)
+        or (node.ugo_id and node.ugo_id != CATALOG[node.kind].ugo_id)
+        or node.ports != ports_for(node.kind, node.rendered_bounds)
+    }
     plotted_routes: list[tuple[Edge, tuple[Point, ...]]] = []
     for edge in scene.edges:
         if edge.source is None or edge.to is None:
@@ -336,6 +422,15 @@ def export_svg(scene: Scene, *, orthogonal_edges: bool = False) -> bytes:
             else str(stroke_width)
         )
         dasharray = LINE_DASHARRAYS.get(edge.line_style or "solid")
+        src_node = node_map.get(edge.source.node_id)
+        dst_node = node_map.get(edge.to.node_id)
+        default_from_port = "out" if flow else (attachment_port(src_node.kind) if src_node else "")
+        default_to_port = "in" if flow else (attachment_port(dst_node.kind) if dst_node else "")
+        port_attrs: dict[str, str] = {}
+        if edge.source.node_id in custom_node_ids or edge.source.port_id != default_from_port:
+            port_attrs["data-from-port"] = edge.source.port_id
+        if edge.to.node_id in custom_node_ids or edge.to.port_id != default_to_port:
+            port_attrs["data-to-port"] = edge.to.port_id
         ET.SubElement(
             root,
             f"{NS}polyline" if orthogonal_edges else f"{NS}line",
@@ -344,6 +439,7 @@ def export_svg(scene: Scene, *, orthogonal_edges: bool = False) -> bytes:
                 "data-role": "process-flow" if flow else "attachment",
                 "data-from": edge.source.node_id,
                 "data-to": edge.to.node_id,
+                **port_attrs,
                 "stroke": "#253046",
                 "stroke-width": stroke_width_str,
                 **({"stroke-dasharray": dasharray} if dasharray else {}),
@@ -356,7 +452,7 @@ def export_svg(scene: Scene, *, orthogonal_edges: bool = False) -> bytes:
             },
         )
     if orthogonal_edges and plotted_routes:
-        reserve = len(scene.nodes) * 2 + 10
+        reserve = sum(8 if node.id in custom_node_ids else 2 for node in scene.nodes) + 10
         junctions, crossings = _route_decorations(plotted_routes)
         for pt in crossings:
             if len(root) + reserve + 4 >= MAX_ELEMENTS:
@@ -419,23 +515,60 @@ def export_svg(scene: Scene, *, orthogonal_edges: bool = False) -> bytes:
         template = CATALOG[node.kind]
         x, y, w, h = node.rendered_bounds
         cx, cy = middle(node.rendered_bounds)
-        geometry = (
-            coordinates(x=x, y=y, width=w, height=h)
-            if template.element == "rect"
-            else coordinates(cx=cx, cy=cy, r=w / 2)
-        )
-        ET.SubElement(
-            root,
-            f"{NS}{template.element}",
-            {
-                "id": node.id,
-                "data-role": template.role,
-                "fill": node.fill or template.fill,
-                "stroke": "#253046",
-                "stroke-width": "2",
-                **geometry,
-            },
-        )
+        markup = (custom_markups or {}).get(node.id)
+        is_custom = node.id in custom_node_ids
+        if markup:
+            extra_attrs = {
+                "data-component-id": node.ugo_id or template.ugo_id,
+                "data-ports": serialize_ports(node.ports, node.rendered_bounds),
+            }
+            if node.fill:
+                extra_attrs["data-fill"] = node.fill
+            ET.SubElement(
+                root,
+                f"{NS}rect",
+                {
+                    "id": node.id,
+                    "data-role": template.role,
+                    "fill": "none",
+                    "stroke": "none",
+                    **extra_attrs,
+                    **coordinates(x=x, y=y, width=w, height=h),
+                },
+            )
+            visual_group = ET.SubElement(
+                root,
+                f"{NS}g",
+                {
+                    "data-ugo-visual": "true",
+                    "transform": f"translate({x} {y}) scale({w / 96.0} {h / 80.0})",
+                },
+            )
+            _append_visual_markup(visual_group, markup)
+        else:
+            geometry = (
+                coordinates(x=x, y=y, width=w, height=h)
+                if template.element == "rect"
+                else coordinates(cx=cx, cy=cy, r=w / 2)
+            )
+            extra_attrs = {}
+            if is_custom:
+                if node.ugo_id:
+                    extra_attrs["data-component-id"] = node.ugo_id
+                extra_attrs["data-ports"] = serialize_ports(node.ports, node.rendered_bounds)
+            ET.SubElement(
+                root,
+                f"{NS}{template.element}",
+                {
+                    "id": node.id,
+                    "data-role": template.role,
+                    "fill": node.fill or template.fill,
+                    "stroke": "#253046",
+                    "stroke-width": "2",
+                    **extra_attrs,
+                    **geometry,
+                },
+            )
         label_x, label_y = node.label_position or (cx, cy)
         ET.SubElement(
             root,
@@ -510,10 +643,16 @@ def validate_element(element: ET.Element) -> tuple[str, tuple[float, ...]]:
         name != "text" and (element.text or "").strip()
     ):
         raise unsupported("Текст поддерживается внутри элемента text")
-    for key in ("id", "data-from", "data-to", "data-for"):
+    for key in ("id", "data-from", "data-to", "data-for", "data-from-port", "data-to-port"):
         if key in attributes and not IDENTIFIER.fullmatch(attributes[key]):
             raise unsupported("Некорректный идентификатор элемента или ссылки SVG")
-    for key in ("fill", "stroke"):
+    if "data-component-id" in attributes and not COMPONENT_IDENTIFIER.fullmatch(
+        attributes["data-component-id"]
+    ):
+        raise unsupported("Некорректный идентификатор компонента SVG")
+    if "data-ugo-visual" in attributes and attributes["data-ugo-visual"] != "true":
+        raise unsupported("Недопустимый атрибут графической группы УГО")
+    for key in ("fill", "stroke", "data-fill"):
         if key in attributes and not COLOR.fullmatch(attributes[key]):
             raise unsupported(
                 "Поддерживается только заливка или обводка сплошным цветом"
@@ -612,7 +751,13 @@ def read_node(
     artifact_id: UUID,
 ) -> Node:
     kind = ROLE_TO_KIND.get(attributes["data-role"])
-    if kind is None or CATALOG[kind].element != name or "id" not in attributes:
+    has_custom_meta = "data-component-id" in attributes or "data-ports" in attributes
+    if (
+        kind is None
+        or (not has_custom_meta and CATALOG[kind].element != name)
+        or (has_custom_meta and name not in {"rect", "circle"})
+        or "id" not in attributes
+    ):
         raise unsupported(
             "Маркировка УГО не соответствует примитиву или отсутствует ID"
         )
@@ -620,19 +765,26 @@ def read_node(
     a, b, c, d, _, _ = matrix
     sizes = local_bounds[2] * math.hypot(a, b), local_bounds[3] * math.hypot(c, d)
     node_id = attributes["id"]
+    ugo_id = attributes.get("data-component-id", CATALOG[kind].ugo_id)
+    ports = (
+        parse_ports(attributes["data-ports"], local_bounds, matrix)
+        if "data-ports" in attributes
+        else [
+            Port(id=item.id, point=transformed(item.point, matrix))
+            for item in ports_for(kind, local_bounds)
+        ]
+    )
+    is_standard_column = kind == "column" and ugo_id == CATALOG["column"].ugo_id
     return Node(
         id=node_id,
         kind=kind,
-        ugo_id=CATALOG[kind].ugo_id,
+        ugo_id=ugo_id,
         tag_raw=None,
-        body_bounds=bounds if kind == "column" else None,
-        body_size=sizes if kind == "column" else None,
+        body_bounds=bounds if is_standard_column else None,
+        body_size=sizes if is_standard_column else None,
         rendered_bounds=bounds,
-        fill=attributes.get("fill", "#000000").lower(),
-        ports=[
-            Port(id=item.id, point=transformed(item.point, matrix))
-            for item in ports_for(kind, local_bounds)
-        ],
+        fill=attributes.get("data-fill", attributes.get("fill", "#000000")).lower(),
+        ports=ports,
         evidence=[evidence(artifact_id, node_id, bounds)],
     )
 
@@ -663,17 +815,47 @@ def visible(attributes: dict[str, str], default_fill: str = "black") -> bool:
     )
 
 
+def validate_visual_element(element: ET.Element) -> str:
+    name = element.tag.removeprefix(NS)
+    if (
+        element.tag != NS + name
+        or name not in VISUAL_TAGS
+        or (name != "g" and len(element))
+    ):
+        raise unsupported("Недопустимый элемент внутри графической группы УГО")
+    if set(element.attrib) - VISUAL_TAG_ATTRS[name]:
+        raise unsupported("Недопустимый атрибут внутри графической группы УГО")
+    if (element.tail or "").strip() or (element.text or "").strip():
+        raise unsupported("Текст не допускается внутри графической группы УГО")
+    if "transform" in element.attrib:
+        parse_transform(element.attrib["transform"])
+    for key in ("fill", "stroke"):
+        if key in element.attrib:
+            val = element.attrib[key].lower()
+            if "url(" in val or "javascript:" in val or "expression(" in val:
+                raise unsupported("Недопустимое значение цвета в графической группе УГО")
+    return name
+
+
 def iter_primitives(root: ET.Element):
-    stack = [(child, IDENTITY, {}, 1) for child in reversed(root)]
+    stack = [(child, IDENTITY, {}, 1, False) for child in reversed(root)]
     identifiers = set()
     count = 0
     while stack:
-        element, parent_matrix, inherited, depth = stack.pop()
+        element, parent_matrix, inherited, depth, in_visual = stack.pop()
         count += 1
         if count > MAX_ELEMENTS or depth > MAX_DEPTH:
             raise unsupported(
                 "Допустимо до 1000 элементов и 32 уровней вложенности SVG"
             )
+        if in_visual:
+            name = validate_visual_element(element)
+            if name == "g":
+                stack.extend(
+                    (child, parent_matrix, {}, depth + 1, True)
+                    for child in reversed(element)
+                )
+            continue
         name, values = validate_element(element)
         attrs = inherited | element.attrib
         if (identifier := attrs.get("id")) is not None:
@@ -686,9 +868,11 @@ def iter_primitives(root: ET.Element):
         elif "transform" in attrs:
             raise unsupported("Преобразование SVG не должно быть пустым")
         if name == "g":
+            child_visual = attrs.get("data-ugo-visual") == "true"
             style = {key: attrs[key] for key in INHERITED_STYLE if key in attrs}
             stack.extend(
-                (child, matrix, style, depth + 1) for child in reversed(element)
+                (child, matrix, style, depth + 1, child_visual)
+                for child in reversed(element)
             )
         else:
             yield element, name, values, attrs, matrix
@@ -712,11 +896,13 @@ def read_edge(
         else None
     )
     if attrs["data-role"] == "process-flow":
+        source_port = attrs.get("data-from-port", "out")
+        target_port = attrs.get("data-to-port", "in")
         return Edge(
             id=identifier,
             kind="process_flow",
-            source=endpoint(source_node, "out", points[0]),
-            to=endpoint(target_node, "in", points[1]),
+            source=endpoint(source_node, source_port, points[0]),
+            to=endpoint(target_node, target_port, points[1]),
             direction=attrs.get("data-direction", "forward"),
             points=points,
             route=route if len(route) > 2 else None,
@@ -725,15 +911,21 @@ def read_edge(
             evidence=link_evidence,
         )
 
-    if source_node and source_node.kind not in {"column", "vessel", "pump"}:
-        source_node = None
-    if target_node and target_node.kind not in {
-        "level_indicator",
-        "pressure_indicator",
-    }:
-        target_node = None
-    source_port = attachment_port(source_node.kind) if source_node else ""
-    target_port = attachment_port(target_node.kind) if target_node else ""
+    explicit_ports = "data-from-port" in attrs or "data-to-port" in attrs
+    if not explicit_ports:
+        if source_node and source_node.kind not in {"column", "vessel", "pump"}:
+            source_node = None
+        if target_node and target_node.kind not in {
+            "level_indicator",
+            "pressure_indicator",
+        }:
+            target_node = None
+    source_port = attrs.get("data-from-port") or (
+        attachment_port(source_node.kind) if source_node else ""
+    )
+    target_port = attrs.get("data-to-port") or (
+        attachment_port(target_node.kind) if target_node else ""
+    )
     forward = (
         endpoint(source_node, source_port, points[0]),
         endpoint(target_node, target_port, points[1]),
@@ -793,7 +985,15 @@ def observe_svg(data: bytes, artifact_id: UUID) -> Scene:
             labels.clear()
             links.clear()
             navigation_main = None
-        if name in {"rect", "circle"} and "data-role" in attrs and visible(attrs):
+        if (
+            name in {"rect", "circle"}
+            and "data-role" in attrs
+            and (
+                visible(attrs)
+                or "data-component-id" in attrs
+                or "data-ports" in attrs
+            )
+        ):
             node = read_node(name, values, attrs, matrix, artifact_id)
             if on_canvas(node.rendered_bounds[:2], viewport) and on_canvas(
                 (

@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Page, Sparks } from "iconoir-react";
 import { api, artifactUrl, isJobPending, reportExportUrl, type AuditReport, type ChatDetail, type Finding, type Job, type Patch, type Version } from "./api";
 import "./assistant-conversation.css";
 
@@ -27,6 +28,7 @@ export interface AssistantConversationProps {
   onUndoPatch: () => void;
   onOpenHtml: () => void;
   onOpenSheet?: () => void;
+  onClearSheetContext?: () => void;
   previewingVersion?: boolean;
   composerBlocked?: boolean;
   patchLocked?: boolean;
@@ -86,10 +88,37 @@ const operationNames: Record<Patch["operations"][number]["field"], string> = {
   fill: "Цвет заливки",
 };
 
+const SHEET_SUGGESTIONS = [
+  "Проверить схему",
+  "Создать технологический узел",
+  "Объяснить нарушение",
+] as const;
+
+const GENERAL_SUGGESTIONS = [
+  "Создать схему с колонной К-101",
+  "Создать технологический узел",
+  "Какие правила проверяет профиль?",
+] as const;
+
 const dates = new Intl.DateTimeFormat("ru", { dateStyle: "short", timeStyle: "short" });
 const times = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
 const numberFormat = new Intl.NumberFormat("ru");
 const noMessages: ChatDetail["messages"] = [];
+
+function pluralizeViolations(count: number): string {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${numberFormat.format(count)} нарушение`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return `${numberFormat.format(count)} нарушения`;
+  return `${numberFormat.format(count)} нарушений`;
+}
+
+function reportStatusPill(report: AuditReport): string {
+  if (report.verdict === "pass") return "Нарушений не найдено";
+  if (report.verdict === "incomplete") return "Частичный отчёт";
+  const count = report.coverage.violation;
+  return count > 0 ? pluralizeViolations(count) : "Найдены нарушения";
+}
 
 function findingName(finding: Finding) {
   if (typeof finding.actual.text === "string" && finding.actual.text) return finding.actual.text;
@@ -130,6 +159,7 @@ interface ReportActions {
   onSelectFinding: (id: string) => void;
   onHoverFinding?: (id: string | null) => void;
   onOpenHtml: () => void;
+  onOpenSheet?: () => void;
   onLocateFinding?: () => void;
 }
 
@@ -154,7 +184,10 @@ function ReportCard({ report, reportId, onOpen, active }: {
         <p className="conversation-card-type">Отчёт проверки</p>
         {report && <h3>{report.verdict === "pass" && !report.intent_id ? "Правила профиля пройдены" : verdictNames[report.verdict]}</h3>}
       </div>
-      {report?.intent_revision !== null && report?.intent_revision !== undefined && <span className="conversation-muted">Задание · версия {report.intent_revision}</span>}
+      <div className="conversation-card-meta">
+        {report && <span className="conversation-status-pill" data-verdict={report.verdict}>{reportStatusPill(report)}</span>}
+        {report?.intent_revision !== null && report?.intent_revision !== undefined && <span className="conversation-muted">Задание · версия {report.intent_revision}</span>}
+      </div>
     </div>
     {report && <dl className="conversation-coverage">
       {coverageOrder.map((status) => <div data-status={status} key={status}>
@@ -191,6 +224,7 @@ function ReportCard({ report, reportId, onOpen, active }: {
       {active ? <>
         <button className="button" type="button" onClick={active.onOpenHtml}>Открыть HTML-отчёт</button>
         <a className="button" href={reportExportUrl(reportId, "json", true)}>Скачать JSON</a>
+        {active.onOpenSheet && <button className="button" type="button" onClick={active.onOpenSheet}>Открыть лист</button>}
       </> : <button className="button" type="button" onClick={onOpen}>Открыть отчёт</button>}
     </div>
   </section>;
@@ -233,8 +267,8 @@ function PatchCard({ patch, controls }: { patch: Patch; controls: AssistantConve
 export function AssistantConversation(props: AssistantConversationProps) {
   const {
     chat, jobs, filename, version, report, patch, findingId, hoveredFindingId, pending, working, cloudMode, mode, note,
-    onSend, onAnswer, onOpenReference, onSelectFinding, onHoverFinding, onOpenHtml, onOpenSheet, onAttach,
-    contextLabel, contextActions, onLocateFinding, onRetryJob, onCancelJob, onSelectPatch,
+    onSend, onAnswer, onOpenReference, onSelectFinding, onHoverFinding, onOpenHtml, onOpenSheet, onClearSheetContext,
+    onAttach, contextLabel, contextActions, onLocateFinding, onRetryJob, onCancelJob, onSelectPatch,
   } = props;
   const [draft, setDraft] = useState({ chatId: chat?.id, text: "" });
   const [previews, setPreviews] = useState<Record<string, AuditReport | null>>({});
@@ -305,13 +339,25 @@ export function AssistantConversation(props: AssistantConversationProps) {
     submit(draftText);
   }
 
-  const activeReportActions = { findingId, hoveredFindingId, onSelectFinding, onHoverFinding, onOpenHtml, onLocateFinding };
+  const activeReportActions: ReportActions = {
+    findingId,
+    hoveredFindingId,
+    onSelectFinding,
+    onHoverFinding,
+    onOpenHtml,
+    onOpenSheet: mode === "dialog" ? onOpenSheet : undefined,
+    onLocateFinding,
+  };
   const renderedActiveReport = report && <div id={activeReportId} tabIndex={-1} className="conversation-report-anchor">
     <ReportCard key={report.id} report={report} reportId={report.id} onOpen={() => onOpenReference("report", report.id)} active={activeReportActions} />
   </div>;
   const renderedActivePatch = patch && <PatchCard patch={patch} controls={props} />;
   const placeholder = question ? "Введите ответ" : version ? "Например, проверь схему или объясни замечание" : "Например, создай схему с колонной К-101";
   const format = version?.source_artifact.media_type.split(/[\/+]/)[1].toUpperCase();
+  const hasSheetContext = Boolean(version || filename);
+  const activeFilename = filename || (version ? "Выбранный лист" : undefined);
+  const showEmptyHero = messages.length === 0 && !report && !patch && !pending && !working;
+  const suggestions = hasSheetContext ? SHEET_SUGGESTIONS : GENERAL_SUGGESTIONS;
 
   return <section className={`assistant-conversation assistant-conversation--${mode}`} aria-labelledby={headingId}>
     <header className="conversation-header">
@@ -324,10 +370,30 @@ export function AssistantConversation(props: AssistantConversationProps) {
       const target = event.currentTarget;
       atBottom.current = target.scrollHeight - target.scrollTop - target.clientHeight < 72;
     }}>
-      <div className="conversation-inner conversation-timeline">
-        {messages.length === 0 && !report && <div className="conversation-empty">
+      <div className={`conversation-inner conversation-timeline${showEmptyHero ? " conversation-timeline--empty" : ""}`}>
+        {showEmptyHero && <div className="conversation-empty">
+          <div className="conversation-empty-icon" aria-hidden="true">
+            <Sparks width={20} height={20} />
+          </div>
           <h3>{chat ? "Начните диалог" : "Выберите диалог"}</h3>
-          {chat && <p className="conversation-muted">{version ? "Отправьте запрос о выбранном листе." : "Опишите схему или прикрепите файл для проверки."}</p>}
+          {chat && <p className="conversation-muted">
+            {hasSheetContext
+              ? "Отправьте запрос о выбранном листе или выберите готовый сценарий."
+              : "Опишите схему, задайте вопрос по правилам или прикрепите файл для проверки."}
+          </p>}
+          {chat && !question && <div className="conversation-suggestions" role="group" aria-label="Примеры запросов">
+            {suggestions.map((suggestion) => (
+              <button
+                key={suggestion}
+                type="button"
+                className="conversation-suggestion-chip"
+                disabled={disabled}
+                onClick={() => submit(suggestion)}
+              >
+                {suggestion}
+              </button>
+            ))}
+          </div>}
         </div>}
         {messages.map((message) => {
           const assistant = message.role === "assistant";
@@ -336,7 +402,15 @@ export function AssistantConversation(props: AssistantConversationProps) {
           const job = assistant ? jobs.find((item) => item.id === messageJobId) : undefined;
           const superseded = job && jobs.some((item) => item.previous_job_id === job.id);
           return <article className="conversation-message" data-role={message.role} key={message.id}>
-            <header><strong>{assistant ? "Ассистент" : "Вы"}</strong><time dateTime={message.created_at} title={dates.format(messageDate)}>{times.format(messageDate)}</time></header>
+            <header>
+              <span className="conversation-role">
+                <span className="conversation-role-badge" data-role={message.role} aria-hidden={assistant ? "true" : undefined}>
+                  {assistant ? "M" : "Вы"}
+                </span>
+                {assistant && <strong>Ассистент</strong>}
+              </span>
+              <time dateTime={message.created_at} title={dates.format(messageDate)}>{times.format(messageDate)}</time>
+            </header>
             <p className="conversation-message-text">{message.text}</p>
             {message.refs.some((ref) => ref.kind === "version") && <div className="conversation-actions conversation-message-refs">
               {message.refs.filter((ref) => ref.kind === "version").map((ref) => <button className="button" type="button" key={ref.id} onClick={() => onOpenReference("version", ref.id)}>Открыть лист</button>)}
@@ -372,7 +446,10 @@ export function AssistantConversation(props: AssistantConversationProps) {
     {chat && <div className="conversation-bottom">
       <div className="conversation-inner">
         {version && <div className="conversation-context" role="group" aria-label="Активный лист">
-          <div className="conversation-file"><strong title={filename}>{filename || "Выбранный лист"}</strong><small>{format}{props.previewingVersion ? " · прошлая версия" : ""}{props.patchPreview ? " · предпросмотр правки" : ""}</small></div>
+          <div className="conversation-file">
+            <strong title={filename}>{filename || "Выбранный лист"}</strong>
+            <small>{format}{props.previewingVersion ? " · прошлая версия" : ""}{props.patchPreview ? " · предпросмотр правки" : ""}</small>
+          </div>
           {onOpenSheet && <button className="button" type="button" onClick={onOpenSheet}>{mode === "dialog" ? "Открыть лист" : "О листе"}</button>}
           {report && <button className="button" type="button" onClick={focusActiveReport}>К отчёту</button>}
           {contextLabel && <p className="conversation-context-label conversation-muted">{contextLabel}</p>}
@@ -397,7 +474,26 @@ export function AssistantConversation(props: AssistantConversationProps) {
               }
             }} />
           <div className="conversation-composer-actions">
-            {onAttach && <button className="button" type="button" disabled={working} onClick={onAttach}>Прикрепить файл</button>}
+            <div className="conversation-composer-tools">
+              {onAttach && <button className="button" type="button" disabled={working} onClick={onAttach}>Прикрепить файл</button>}
+              {activeFilename && (
+                <span className="conversation-sheet-chip" title={activeFilename}>
+                  <Page width={13} height={13} aria-hidden="true" />
+                  <span className="conversation-sheet-chip-name">{activeFilename}</span>
+                  {onClearSheetContext && (
+                    <button
+                      type="button"
+                      className="conversation-sheet-chip-clear"
+                      aria-label="Убрать контекст листа"
+                      disabled={working}
+                      onClick={onClearSheetContext}
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
+              )}
+            </div>
             <button type="submit" className="button button-primary" disabled={disabled || !draftText.trim()}>{question ? "Ответить" : "Отправить"}</button>
           </div>
         </form>

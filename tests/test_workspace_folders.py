@@ -123,3 +123,38 @@ class WorkspaceFolderTests(TestCase):
         with self.assertRaises(ApiError) as error:
             self.folders.place(self.document, second_move, "first-move")
         self.assertEqual(error.exception.code, "idempotency_conflict")
+
+    def test_rename_and_move_folder_prevents_cycles_and_excess_depth(self):
+        from backend.workspace_folders import FolderCreate, FolderMove, FolderRename
+
+        root = self.folders.create(self.project.id, FolderCreate(name="Секция"), "r")
+        child = self.folders.create(
+            self.project.id, FolderCreate(name="Узел", parent_id=root.id), "c"
+        )
+        other = self.folders.create(self.project.id, FolderCreate(name="Резерв"), "o")
+
+        renamed = self.folders.rename(root.id, FolderRename(name="Блок 1"), "ren")
+        self.assertEqual(renamed.name, "Блок 1")
+
+        moved = self.folders.move(child.id, FolderMove(parent_id=other.id), "mov")
+        self.assertEqual(moved.parent_id, other.id)
+        self.assertEqual(
+            [f.parent_id for f in self.folders.get(self.project.id).folders if f.id == child.id],
+            [other.id],
+        )
+
+        with self.assertRaises(ApiError) as cycle_err:
+            self.folders.move(other.id, FolderMove(parent_id=child.id), "cyc")
+        self.assertEqual(cycle_err.exception.code, "folder_cycle")
+
+        deep = other.id
+        for idx in range(7):
+            deep = self.folders.create(
+                self.project.id,
+                FolderCreate(name=f"Глубь {idx}", parent_id=deep),
+                f"d-{idx}",
+            ).id
+        branch = self.folders.create(self.project.id, FolderCreate(name="Пара"), "b")
+        with self.assertRaises(ApiError) as depth_err:
+            self.folders.move(branch.id, FolderMove(parent_id=deep), "dep")
+        self.assertEqual(depth_err.exception.code, "folder_depth_limit")

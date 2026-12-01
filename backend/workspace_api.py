@@ -1,5 +1,5 @@
-from typing import Annotated
-from uuid import UUID
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, File, Form, Header, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -7,6 +7,14 @@ from fastapi.responses import Response
 
 from .assistant_commands import AssistantAccepted, AssistantInput, command
 from .contracts import AuditReport, ErrorResponse, Version
+from .custom_components import (
+    ComponentCloneInput,
+    ComponentCreate,
+    ComponentDefinition,
+    ComponentDeleteResult,
+    ComponentRegistry,
+    ComponentUpdate,
+)
 from .errors import ApiError
 from .profile import CATALOG, CATALOG_VERSION, DEMO_SOURCE, RULESET_VERSION, ports_for
 from .workspace_commands import (
@@ -41,15 +49,26 @@ from .workspace_folders import (
     Folder,
     FolderCreate,
     FolderEditing,
+    FolderMove,
     FolderPlacement,
+    FolderRename,
     FolderTree,
 )
-from .workspace_graph import EditorGraph, GraphCreate, GraphEditing, GraphSave
+from .workspace_graph import (
+    EditorGraph,
+    GraphConvert,
+    GraphCreate,
+    GraphEditing,
+    GraphSave,
+)
 from .workspace_worker import WorkspaceWorker
 
 FILE_LIMIT = 10 * 1024 * 1024
 REQUEST_LIMIT = FILE_LIMIT + 65536
 Key = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)]
+OptionalKey = Annotated[
+    str | None, Header(alias="Idempotency-Key", min_length=1, max_length=128)
+]
 
 
 def workspace_router(
@@ -69,6 +88,7 @@ def workspace_router(
     )
     graph = GraphEditing(commands.store)
     folders = FolderEditing(commands.store)
+    components = ComponentRegistry(commands.store)
 
     @router.get("/projects")
     def list_projects() -> list[Project]:
@@ -89,6 +109,14 @@ def workspace_router(
     @router.post("/projects/{project_id}/folders", status_code=201)
     def create_folder(project_id: UUID, body: FolderCreate, key: Key) -> Folder:
         return folders.create(project_id, body, key)
+
+    @router.post("/folders/{folder_id}/rename")
+    def rename_folder(folder_id: UUID, body: FolderRename, key: Key) -> Folder:
+        return folders.rename(folder_id, body, key)
+
+    @router.post("/folders/{folder_id}/move")
+    def move_folder(folder_id: UUID, body: FolderMove, key: Key) -> Folder:
+        return folders.move(folder_id, body, key)
 
     @router.post("/documents/{document_id}/folder")
     def place_document(document_id: UUID, body: FolderPlacement, key: Key) -> FolderPlacement:
@@ -225,6 +253,51 @@ def workspace_router(
     @router.post("/documents/{document_id}/editor/snapshots", status_code=201)
     def create_editor_snapshot(document_id: UUID, body: GraphSave, key: Key) -> Version:
         return graph.snapshot(document_id, body, key)
+
+    @router.post("/versions/{version_id}/to-editor", status_code=201)
+    def convert_to_editor(
+        version_id: UUID,
+        key: OptionalKey = None,
+        body: GraphConvert | None = None,
+    ) -> Version:
+        return graph.convert_to_editor(
+            version_id,
+            key or str(uuid4()),
+            name=body.name if body else None,
+        )
+
+    @router.get("/components")
+    def list_components(
+        origin: Literal["corporate", "library", "user"] | None = None,
+        category: str | None = None,
+    ) -> list[ComponentDefinition]:
+        return components.list(origin=origin, category=category)
+
+    @router.post("/components", status_code=201)
+    def create_component(
+        body: ComponentCreate,
+        key: OptionalKey = None,
+    ) -> ComponentDefinition:
+        return components.create(body, key)
+
+    @router.post("/components/{component_id}/clone", status_code=201)
+    def clone_component(
+        component_id: str,
+        body: ComponentCloneInput | None = None,
+        key: OptionalKey = None,
+    ) -> ComponentDefinition:
+        return components.clone(component_id, body, key)
+
+    @router.patch("/components/{component_id}")
+    def update_component(
+        component_id: str,
+        body: ComponentUpdate,
+    ) -> ComponentDefinition:
+        return components.update(component_id, body)
+
+    @router.delete("/components/{component_id}")
+    def delete_component(component_id: str) -> ComponentDeleteResult:
+        return components.delete(component_id)
 
     @router.get("/patches/{patch_id}")
     def get_patch(patch_id: UUID) -> Patch:

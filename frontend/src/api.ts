@@ -153,6 +153,72 @@ export interface CatalogEntry extends Contract {
   source: SourceRef;
 }
 
+export interface ComponentPort {
+  id: string;
+  name: string;
+  point: Point;
+  direction: "in" | "out" | "control" | "neutral";
+  kind: "process" | "instrument";
+}
+
+export interface ComponentDefinition extends Contract {
+  id: string;
+  ugo_id: string;
+  name: string;
+  type_label: string;
+  category: string;
+  description: string;
+  version: string;
+  author: string;
+  origin: "corporate" | "library" | "user";
+  readonly: boolean;
+  derived_from_id: string | null;
+  base_kind: SymbolKind;
+  element: "rect" | "circle" | "custom";
+  bounds: Bounds;
+  fill: string;
+  svg_markup: string | null;
+  ports: ComponentPort[];
+  rules_note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ComponentCreateInput {
+  name: string;
+  type_label?: string;
+  category?: string;
+  description?: string;
+  version?: string;
+  author?: string;
+  base_kind?: SymbolKind;
+  element?: "rect" | "circle" | "custom";
+  bounds?: Bounds;
+  fill?: string;
+  svg_markup?: string | null;
+  svg_import?: string | null;
+  ports?: ComponentPort[] | null;
+  rules_note?: string;
+  ugo_id?: string | null;
+}
+
+export interface ComponentUpdateInput {
+  name?: string;
+  type_label?: string;
+  category?: string;
+  description?: string;
+  version?: string;
+  author?: string;
+  base_kind?: SymbolKind;
+  element?: "rect" | "circle" | "custom";
+  bounds?: Bounds;
+  fill?: string;
+  svg_markup?: string | null;
+  svg_import?: string | null;
+  ports?: ComponentPort[] | null;
+  rules_note?: string;
+}
+
 export interface SymbolCatalog extends Contract {
   profile_id: "demo-1";
   catalog_version: string;
@@ -403,11 +469,30 @@ function jobPath(id: string): string {
 export const api = {
   settings: () => request<RuntimeSettings>("/settings"),
   catalog: (signal?: AbortSignal) => request<SymbolCatalog>("/profiles/demo-1/catalog", { signal }),
+  components: (signal?: AbortSignal) => request<ComponentDefinition[]>("/components", { signal }),
+  createComponent: (body: ComponentCreateInput, key?: string) => mutate<ComponentDefinition>("/components", body, key),
+  cloneComponent: (id: string, name?: string, key?: string) =>
+    mutate<ComponentDefinition>(`/components/${segment(id)}/clone`, name ? { name } : {}, key),
+  updateComponent: (id: string, body: ComponentUpdateInput) =>
+    request<ComponentDefinition>(`/components/${segment(id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
+      body: JSON.stringify(body),
+    }),
+  deleteComponent: (id: string) =>
+    request<{ deleted: boolean; id: string }>(`/components/${segment(id)}`, {
+      method: "DELETE",
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+    }),
   projects: () => request<Project[]>("/projects"),
   project: (id: string) => request<ProjectDetail>(`/projects/${segment(id)}`),
   folders: (id: string) => request<FolderTree>(`/projects/${segment(id)}/folders`),
   createFolder: (id: string, name: string, parent_id: string | null) =>
     mutate<Folder>(`/projects/${segment(id)}/folders`, { name, parent_id }),
+  renameFolder: (id: string, name: string) =>
+    mutate<Folder>(`/folders/${segment(id)}/rename`, { name }),
+  moveFolder: (id: string, parent_id: string | null) =>
+    mutate<Folder>(`/folders/${segment(id)}/move`, { parent_id }),
   placeDocument: (id: string, folder_id: string | null) =>
     mutate<{ folder_id: string | null }>(`/documents/${segment(id)}/folder`, { folder_id }),
   createProject: (name: string, key?: string) => mutate<Project>("/projects", { name }, key),
@@ -416,8 +501,12 @@ export const api = {
   createChat: (projectId: string, title: string, key?: string) =>
     mutate<Chat>(`/projects/${segment(projectId)}/chats`, { title }, key),
   document: (id: string) => request<Document>(`/documents/${segment(id)}`),
+  renameDocument: (id: string, name: string) =>
+    mutate<Document>(`/documents/${segment(id)}/rename`, { name }),
   versions: (documentId: string) => request<Version[]>(`/documents/${segment(documentId)}/versions?limit=100`),
   version: (id: string) => request<Version>(versionPath(id)),
+  convertToEditor: (versionId: string, name?: string) =>
+    mutate<Version>(`${versionPath(versionId)}/to-editor`, name ? { name } : {}),
   comparison: (id: string, baseVersionId: string, pair?: ComparisonReportPair, signal?: AbortSignal) => {
     const query = new URLSearchParams({ base_version_id: baseVersionId, ...pair });
     return request<VersionComparison>(`${versionPath(id)}/comparison?${query}`, { signal });

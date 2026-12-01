@@ -16,7 +16,7 @@ type Point = readonly [x: number, y: number]
 type Bounds = readonly [x: number, y: number, width: number, height: number]
 export type DiagramRegion = [x: number, y: number, width: number, height: number]
 
-type DiagramViewerProps = {
+export type DiagramViewerProps = {
   source: string | null
   kind?: 'raster_pixels' | 'svg_viewbox'
   viewport?: Bounds | null
@@ -29,6 +29,10 @@ type DiagramViewerProps = {
   onToggleFullscreen?: () => void
   alt?: string
   subtitle?: string
+  modeActionLabel?: string
+  onModeAction?: () => void
+  secondaryActionLabel?: string
+  onSecondaryAction?: () => void
 }
 
 type ImageSize = { source: string; width: number; height: number }
@@ -101,6 +105,24 @@ function visibleFrame(stage: HTMLDivElement, paper: HTMLDivElement): Bounds {
     1,
   )
   return [left, top, right - left, bottom - top]
+}
+
+function paperOffset(container: HTMLDivElement, sheet: HTMLDivElement): Point {
+  const stageRect = container.getBoundingClientRect()
+  const sheetRect = sheet.getBoundingClientRect()
+  return [
+    container.scrollLeft + sheetRect.left - stageRect.left - container.clientLeft,
+    container.scrollTop + sheetRect.top - stageRect.top - container.clientTop,
+  ]
+}
+
+function centerPaper(container: HTMLDivElement, sheet: HTMLDivElement) {
+  const [offsetX, offsetY] = paperOffset(container, sheet)
+  const sheetRect = sheet.getBoundingClientRect()
+  container.scrollTo({
+    left: Math.max(0, offsetX + (sheetRect.width - container.clientWidth) / 2),
+    top: Math.max(0, offsetY + (sheetRect.height - container.clientHeight) / 2),
+  })
 }
 
 function ViewerIcon({ name }: { name: 'layers' | 'properties' | 'catalog' | 'hand' | 'expand' | 'collapse' }) {
@@ -182,7 +204,12 @@ export function DiagramViewer({
   onToggleFullscreen,
   alt = 'Мнемосхема',
   subtitle,
+  modeActionLabel,
+  onModeAction,
+  secondaryActionLabel,
+  onSecondaryAction,
 }: DiagramViewerProps) {
+  const viewerRef = useRef<HTMLElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const paper = useRef<HTMLDivElement>(null)
   const minimap = useRef<HTMLSpanElement>(null)
@@ -190,12 +217,22 @@ export function DiagramViewer({
   const layerPanelId = useId()
   const drag = useRef<Drag | null>(null)
   const pan = useRef<{ pointerId: number; pointer: Point; scroll: Point } | null>(null)
+  const minimapDrag = useRef<{ pointerId: number; start: Point; offset: Point; moved: boolean } | null>(null)
+  const stageHover = useRef(false)
+  const pendingZoomRef = useRef<{ imagePoint: Point; anchor: Point } | null>(null)
+  const pendingScaleRef = useRef<number | null>(null)
+  const centeredSourceRef = useRef<string | null>(null)
+  const pendingCenterRef = useRef(false)
+  const localizedEvidenceRef = useRef<string>('')
   const [available, setAvailable] = useState({ width: 0, height: 0 })
   const [image, setImage] = useState<ImageSize | null>(null)
   const [failedSource, setFailedSource] = useState<string | null>(null)
   const [manualZoom, setManualZoom] = useState<number | null>(null)
   const [selecting, setSelecting] = useState(false)
   const [hand, setHand] = useState(false)
+  const [space, setSpace] = useState(false)
+  const [panning, setPanning] = useState(false)
+  const [centerTick, setCenterTick] = useState(0)
   const [draft, setDraft] = useState<DiagramRegion | null>(null)
   const [minimapFrame, setMinimapFrame] = useState<Bounds>(FULL_FRAME)
   const [layersOpen, setLayersOpen] = useState(false)
@@ -213,6 +250,20 @@ export function DiagramViewer({
     ? Math.min((available.width - STAGE_PADDING * 2) / width, (available.height - STAGE_PADDING * 2) / height, kind === "svg_viewbox" ? 2 : 1)
     : 1
   const scale = manualZoom ?? fit
+  const scaleRef = useRef(scale)
+  scaleRef.current = scale
+  const loadedRef = useRef(loaded)
+  loadedRef.current = loaded
+  const hasFrameRef = useRef(hasFrame)
+  hasFrameRef.current = hasFrame
+
+  useEffect(() => {
+    centeredSourceRef.current = null
+    pendingCenterRef.current = false
+    pendingZoomRef.current = null
+    pendingScaleRef.current = null
+    localizedEvidenceRef.current = ''
+  }, [source])
 
   useEffect(() => {
     const element = stage.current
@@ -228,24 +279,155 @@ export function DiagramViewer({
     return () => observer.disconnect()
   }, [])
 
+  useEffect(() => {
+    const element = stage.current
+    if (!element) return
+    const handleWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return
+      if (!loadedRef.current || !hasFrameRef.current || !paper.current) return
+      event.preventDefault()
+      const stageRect = element.getBoundingClientRect()
+      const paperRect = paper.current.getBoundingClientRect()
+      const anchorX = event.clientX - stageRect.left - element.clientLeft
+      const anchorY = event.clientY - stageRect.top - element.clientTop
+      const currentScale = pendingScaleRef.current ?? scaleRef.current
+      const multiplier = event.deltaMode === WheelEvent.DOM_DELTA_LINE
+        ? 16
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+          ? 300
+          : 1
+      const factor = Math.exp(clamp(-event.deltaY * multiplier / 420, -2, 2))
+      const nextScale = clamp(currentScale * factor, MIN_ZOOM, MAX_ZOOM)
+      if (Math.abs(nextScale - currentScale) < 1e-9) return
+      if (!pendingZoomRef.current) {
+        const paperOffsetX = element.scrollLeft + paperRect.left - stageRect.left - element.clientLeft
+        const paperOffsetY = element.scrollTop + paperRect.top - stageRect.top - element.clientTop
+        pendingZoomRef.current = {
+          imagePoint: [
+            (element.scrollLeft + anchorX - paperOffsetX) / currentScale,
+            (element.scrollTop + anchorY - paperOffsetY) / currentScale,
+          ],
+          anchor: [anchorX, anchorY],
+        }
+      } else {
+        pendingZoomRef.current.anchor = [anchorX, anchorY]
+      }
+      pendingScaleRef.current = nextScale
+      setManualZoom(nextScale)
+    }
+    element.addEventListener('wheel', handleWheel, { passive: false })
+
+    const holdSpace = (event: globalThis.KeyboardEvent) => {
+      if (event.code !== 'Space' || event.defaultPrevented) return
+      const active = document.activeElement
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest('input, textarea, select, button, [role="button"], [contenteditable], a')) return
+      if (active instanceof Element && active.closest('input, textarea, select, button, [role="button"], [contenteditable], a')) return
+      const inStage = stageHover.current || Boolean(element.contains(active))
+      if (!inStage) return
+      event.preventDefault()
+      if (!event.repeat) setSpace(true)
+    }
+    const releaseSpace = (event: globalThis.KeyboardEvent) => {
+      if (event.code === 'Space') setSpace(false)
+    }
+    const releaseOnBlur = () => setSpace(false)
+    window.addEventListener('keydown', holdSpace)
+    window.addEventListener('keyup', releaseSpace)
+    window.addEventListener('blur', releaseOnBlur)
+    return () => {
+      element.removeEventListener('wheel', handleWheel)
+      window.removeEventListener('keydown', holdSpace)
+      window.removeEventListener('keyup', releaseSpace)
+      window.removeEventListener('blur', releaseOnBlur)
+    }
+  }, [])
+
+  useEffect(() => {
+    const handleEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (document.querySelector('dialog[open]')) return
+      const target = event.target instanceof Element ? event.target : null
+      const active = document.activeElement instanceof Element ? document.activeElement : null
+      const isInput = Boolean(
+        target?.closest('input, textarea, select, [contenteditable]') ||
+        active?.closest('input, textarea, select, [contenteditable]'),
+      )
+      const inViewer = Boolean(
+        viewerRef.current && ((target && viewerRef.current.contains(target)) || (active && viewerRef.current.contains(active))),
+      )
+      if (cropMode && (inViewer || !isInput)) {
+        event.preventDefault()
+        cancelDrag()
+        setSelecting(false)
+      } else if (layersOpen && (inViewer || !isInput)) {
+        event.preventDefault()
+        setLayersOpen(false)
+        if (target?.closest('.viewer-layers')) layerToggle.current?.focus()
+      } else if (hand && !isInput) {
+        event.preventDefault()
+        setHand(false)
+      } else if (fullscreen && onToggleFullscreen && !isInput) {
+        event.preventDefault()
+        onToggleFullscreen()
+      }
+    }
+    window.addEventListener('keydown', handleEscape)
+    return () => window.removeEventListener('keydown', handleEscape)
+  }, [cropMode, layersOpen, hand, fullscreen, onToggleFullscreen])
+
+  useLayoutEffect(() => {
+    const pending = pendingZoomRef.current
+    const container = stage.current
+    const sheet = paper.current
+    pendingZoomRef.current = null
+    pendingScaleRef.current = null
+    if (!pending || !container || !sheet || !loaded || !hasFrame) return
+    const [offsetX, offsetY] = paperOffset(container, sheet)
+    container.scrollTo({
+      left: Math.max(0, offsetX + pending.imagePoint[0] * scale - pending.anchor[0]),
+      top: Math.max(0, offsetY + pending.imagePoint[1] * scale - pending.anchor[1]),
+    })
+  }, [scale, loaded, hasFrame])
+
   const [evidenceX, evidenceY, evidenceWidth, evidenceHeight] = evidence ?? []
   const [originX, originY] = bounds ?? []
+  const evidenceKey = evidence ? `${evidence[0]},${evidence[1]},${evidence[2]},${evidence[3]}` : ''
+
   useLayoutEffect(() => {
     const container = stage.current
     const sheet = paper.current
-    if (!container || !sheet || !loaded || evidenceX == null || evidenceY == null ||
+    if (!container || !sheet || !source || !loaded || !hasFrame || available.width <= 0 || available.height <= 0) {
+      return
+    }
+    const needsInitialCenter = centeredSourceRef.current !== source
+    const needsExplicitCenter = pendingCenterRef.current
+    if (!needsInitialCenter && !needsExplicitCenter) return
+    centeredSourceRef.current = source
+    pendingCenterRef.current = false
+    if (!needsExplicitCenter && evidenceKey) return
+    centerPaper(container, sheet)
+  }, [source, loaded, hasFrame, available.width, available.height, scale, centerTick, evidenceKey])
+
+  useLayoutEffect(() => {
+    if (!loaded || !evidenceKey) {
+      if (!evidenceKey) localizedEvidenceRef.current = ''
+      return
+    }
+    if (localizedEvidenceRef.current === evidenceKey) return
+    const container = stage.current
+    const sheet = paper.current
+    if (!container || !sheet || evidenceX == null || evidenceY == null ||
         evidenceWidth == null || evidenceHeight == null || originX == null || originY == null) {
       return
     }
-    const displayed = sheet.getBoundingClientRect()
-    const stageRect = container.getBoundingClientRect()
+    localizedEvidenceRef.current = evidenceKey
+    const [offsetX, offsetY] = paperOffset(container, sheet)
     container.scrollTo({
-      left: container.scrollLeft + displayed.left - stageRect.left +
-        (evidenceX - originX + evidenceWidth / 2) * scale - container.clientWidth / 2,
-      top: container.scrollTop + displayed.top - stageRect.top +
-        (evidenceY - originY + evidenceHeight / 2) * scale - container.clientHeight / 2,
+      left: Math.max(0, offsetX + (evidenceX - originX + evidenceWidth / 2) * scale - container.clientWidth / 2),
+      top: Math.max(0, offsetY + (evidenceY - originY + evidenceHeight / 2) * scale - container.clientHeight / 2),
     })
-  }, [evidenceX, evidenceY, evidenceWidth, evidenceHeight, originX, originY, scale, loaded])
+  }, [evidenceKey, evidenceX, evidenceY, evidenceWidth, evidenceHeight, originX, originY, scale, loaded])
 
   function measureMinimap() {
     const container = stage.current
@@ -256,23 +438,61 @@ export function DiagramViewer({
     }
   }
 
-  useLayoutEffect(measureMinimap, [available, loaded, width, height, scale])
+  useLayoutEffect(measureMinimap, [available, loaded, width, height, scale, centerTick])
 
-  function seekMinimap(event: MouseEvent<HTMLButtonElement>) {
+  function seekToNormalizedPoint(point: Point) {
     const container = stage.current
     const sheet = paper.current
-    const overview = minimap.current
-    if (!container || !sheet || !overview) return
-
-    const point = event.detail === 0
-      ? [0.5, 0.5]
-      : pointInImage(event.clientX, event.clientY, overview.getBoundingClientRect(), 1, 1)
+    if (!container || !sheet) return
+    const clamped: Point = [clamp(point[0], 0, 1), clamp(point[1], 0, 1)]
+    const [offsetX, offsetY] = paperOffset(container, sheet)
     const imageRect = sheet.getBoundingClientRect()
-    const stageRect = container.getBoundingClientRect()
-    container.scrollBy({
-      left: imageRect.left - stageRect.left - container.clientLeft + imageRect.width * point[0] - container.clientWidth / 2,
-      top: imageRect.top - stageRect.top - container.clientTop + imageRect.height * point[1] - container.clientHeight / 2,
+    container.scrollTo({
+      left: Math.max(0, offsetX + imageRect.width * clamped[0] - container.clientWidth / 2),
+      top: Math.max(0, offsetY + imageRect.height * clamped[1] - container.clientHeight / 2),
     })
+  }
+
+  function startMinimapDrag(event: PointerEvent<HTMLButtonElement>) {
+    if (event.button !== 0 || !event.isPrimary) return
+    const overview = minimap.current
+    if (!overview) return
+    event.preventDefault()
+    const point = pointInImage(event.clientX, event.clientY, overview.getBoundingClientRect(), 1, 1)
+    const [vx, vy, vw, vh] = minimapFrame
+    const inFrame = point[0] >= vx && point[0] <= vx + vw && point[1] >= vy && point[1] <= vy + vh
+    const offset: Point = inFrame ? [vx + vw / 2 - point[0], vy + vh / 2 - point[1]] : [0, 0]
+    minimapDrag.current = {
+      pointerId: event.pointerId,
+      start: [event.clientX, event.clientY],
+      offset,
+      moved: false,
+    }
+    if (!inFrame) seekToNormalizedPoint(point)
+  }
+
+  function moveMinimapDrag(event: PointerEvent<HTMLButtonElement>) {
+    const active = minimapDrag.current
+    const overview = minimap.current
+    if (!active || active.pointerId !== event.pointerId || !overview) return
+    if (!active.moved && Math.hypot(event.clientX - active.start[0], event.clientY - active.start[1]) >= 2) {
+      active.moved = true
+      event.currentTarget.setPointerCapture(event.pointerId)
+    }
+    if (!active.moved) return
+    const point = pointInImage(event.clientX, event.clientY, overview.getBoundingClientRect(), 1, 1)
+    seekToNormalizedPoint([point[0] + active.offset[0], point[1] + active.offset[1]])
+  }
+
+  function endMinimapDrag(event: PointerEvent<HTMLButtonElement>) {
+    if (minimapDrag.current?.pointerId === event.pointerId) {
+      minimapDrag.current = null
+    }
+  }
+
+  function seekMinimap(event: MouseEvent<HTMLButtonElement>) {
+    if (event.detail !== 0) return
+    seekToNormalizedPoint([0.5, 0.5])
   }
 
   function panMinimap(event: KeyboardEvent<HTMLButtonElement>) {
@@ -286,13 +506,36 @@ export function DiagramViewer({
     container.scrollBy({ left: direction[0] * container.clientWidth / 4, top: direction[1] * container.clientHeight / 4 })
   }
 
+  function applyManualZoom(next: number) {
+    const clamped = clamp(next, MIN_ZOOM, MAX_ZOOM)
+    const container = stage.current
+    const sheet = paper.current
+    if (container && sheet && loaded && hasFrame && Math.abs(clamped - scale) > 1e-9) {
+      const anchorX = container.clientWidth / 2
+      const anchorY = container.clientHeight / 2
+      const [offsetX, offsetY] = paperOffset(container, sheet)
+      pendingZoomRef.current = {
+        imagePoint: [
+          (container.scrollLeft + anchorX - offsetX) / scale,
+          (container.scrollTop + anchorY - offsetY) / scale,
+        ],
+        anchor: [anchorX, anchorY],
+      }
+      pendingScaleRef.current = clamped
+    }
+    setManualZoom(clamped)
+  }
+
   function adjustZoom(factor: number) {
-    setManualZoom(clamp(scale * factor, MIN_ZOOM, MAX_ZOOM))
+    applyManualZoom(scale * factor)
   }
 
   function showFit() {
+    pendingZoomRef.current = null
+    pendingScaleRef.current = null
+    pendingCenterRef.current = true
     setManualZoom(null)
-    stage.current?.scrollTo({ left: 0, top: 0 })
+    setCenterTick(tick => tick + 1)
   }
 
   function onImageLoad(event: SyntheticEvent<HTMLImageElement>) {
@@ -303,11 +546,15 @@ export function DiagramViewer({
   }
 
   function startPan(event: PointerEvent<HTMLDivElement>) {
-    if (!hand || event.button !== 0 || !event.isPrimary) return
+    if (!event.isPrimary || !loaded || !hasFrame) return
+    if (event.target instanceof Element && event.target.closest('button, input, textarea, select, a')) return
+    const canPan = event.button === 1 || (event.button === 0 && (hand || space || !cropMode))
+    if (!canPan) return
     const container = event.currentTarget
     event.preventDefault()
     container.focus({ preventScroll: true })
     container.setPointerCapture(event.pointerId)
+    setPanning(true)
     pan.current = {
       pointerId: event.pointerId,
       pointer: [event.clientX, event.clientY],
@@ -325,7 +572,10 @@ export function DiagramViewer({
   }
 
   function endPan(event: PointerEvent<HTMLDivElement>) {
-    if (pan.current?.pointerId === event.pointerId) pan.current = null
+    if (pan.current?.pointerId === event.pointerId) {
+      pan.current = null
+      setPanning(false)
+    }
   }
 
   function position(event: PointerEvent<HTMLDivElement>): Point {
@@ -333,8 +583,9 @@ export function DiagramViewer({
   }
 
   function startDrag(event: PointerEvent<HTMLDivElement>) {
-    if (!cropMode || event.button !== 0 || !event.isPrimary) return
+    if (!cropMode || space || event.button !== 0 || !event.isPrimary) return
     event.preventDefault()
+    event.stopPropagation()
     const start = position(event)
     drag.current = { pointerId: event.pointerId, start, end: start }
     event.currentTarget.setPointerCapture(event.pointerId)
@@ -365,25 +616,31 @@ export function DiagramViewer({
     setDraft(null)
   }
 
+  const padX = loaded && hasFrame && available.width > 0
+    ? Math.max(STAGE_PADDING, Math.round(available.width * 0.5) + 28)
+    : STAGE_PADDING
+  const padY = loaded && hasFrame && available.height > 0
+    ? Math.max(STAGE_PADDING, Math.round(available.height * 0.5) + 28)
+    : STAGE_PADDING
+  const canvasStyle = loaded && hasFrame ? { padding: `${padY}px ${padX}px` } : undefined
   const sheetStyle = hasFrame ? { width: width * scale, height: height * scale } : undefined
   const region = draft ?? (showSelection ? selection : null)
   const units = kind === 'raster_pixels' ? 'px' : 'ед. SVG'
   const [visibleX, visibleY, visibleWidth, visibleHeight] = minimapFrame
+  const showTopActions = Boolean(modeActionLabel || secondaryActionLabel || (fullscreen && onToggleFullscreen))
+  const stageClass = [
+    'viewer-stage',
+    cropMode ? 'is-selecting' : '',
+    loaded && hasFrame && !cropMode ? 'is-pannable' : '',
+    hand || space ? 'is-panning' : '',
+    panning ? 'is-dragging' : '',
+  ].filter(Boolean).join(' ')
 
   return (
     <section
+      ref={viewerRef}
       className="diagram-viewer"
       aria-label="Просмотр схемы"
-      onKeyDown={event => {
-        if (event.key === 'Escape' && cropMode) {
-          cancelDrag()
-          setSelecting(false)
-        }
-        if (event.key === 'Escape' && layersOpen) {
-          setLayersOpen(false)
-          if (event.target instanceof Element && event.target.closest('.viewer-layers')) layerToggle.current?.focus()
-        }
-      }}
     >
       {subtitle && <div className="viewer-toolbar">
         <div className="viewer-heading"><h2>{source ? alt : 'Схема'}</h2><p>{subtitle}</p></div>
@@ -401,30 +658,34 @@ export function DiagramViewer({
         />
       )}
       <div className="viewer-viewport">
-        <div ref={stage} className={`viewer-stage${cropMode ? ' is-selecting' : ''}${hand ? ' is-panning' : ''}`}
+        <div ref={stage} className={stageClass}
           tabIndex={0} role="region" aria-label="Холст схемы" onScroll={measureMinimap}
+          onPointerEnter={() => { stageHover.current = true }}
+          onPointerLeave={() => { stageHover.current = false }}
           onPointerDown={startPan} onPointerMove={movePan} onPointerUp={endPan}
           onPointerCancel={endPan} onLostPointerCapture={endPan}
         >
           {source && !failed ? (
-            <div
-              className="viewer-paper"
-              ref={paper}
-              style={sheetStyle}
-              onPointerDown={startDrag}
-              onPointerMove={moveDrag}
-              onPointerUp={endDrag}
-              onPointerCancel={cancelDrag}
-              onLostPointerCapture={cancelDrag}
-            >
-              <img key={source} className="viewer-image" src={source} alt={alt} draggable={false}
-                onLoad={onImageLoad} onError={() => setFailedSource(source)} />
-              {loaded && bounds && (
-                <>
-                  {showEvidence && evidence && <div className="viewer-highlight" aria-hidden="true" style={overlayStyle(evidence, bounds, scale)} />}
-                  {region && <div className="viewer-selection" aria-hidden="true" style={overlayStyle(region, bounds, scale)} />}
-                </>
-              )}
+            <div className="viewer-canvas" style={canvasStyle}>
+              <div
+                className="viewer-paper"
+                ref={paper}
+                style={sheetStyle}
+                onPointerDown={startDrag}
+                onPointerMove={moveDrag}
+                onPointerUp={endDrag}
+                onPointerCancel={cancelDrag}
+                onLostPointerCapture={cancelDrag}
+              >
+                <img key={source} className="viewer-image" src={source} alt={alt} draggable={false}
+                  onLoad={onImageLoad} onError={() => setFailedSource(source)} />
+                {loaded && bounds && (
+                  <>
+                    {showEvidence && evidence && <div className="viewer-highlight" aria-hidden="true" style={overlayStyle(evidence, bounds, scale)} />}
+                    {region && <div className="viewer-selection" aria-hidden="true" style={overlayStyle(region, bounds, scale)} />}
+                  </>
+                )}
+              </div>
             </div>
           ) : (
             <div className="viewer-placeholder" role="status">
@@ -432,11 +693,30 @@ export function DiagramViewer({
             </div>
           )}
         </div>
+        {showTopActions && (
+          <div className="viewer-top-actions" role="group" aria-label="Действия режима просмотра">
+            {secondaryActionLabel && (
+              <button type="button" className="viewer-tool" onClick={() => onSecondaryAction?.()}>
+                {secondaryActionLabel}
+              </button>
+            )}
+            {modeActionLabel && (
+              <button type="button" className="viewer-tool viewer-tool-primary" onClick={() => onModeAction?.()}>
+                {modeActionLabel}
+              </button>
+            )}
+            {fullscreen && onToggleFullscreen && (
+              <button type="button" className="viewer-tool" onClick={onToggleFullscreen}>
+                <ViewerIcon name="collapse" /> Выйти из полноэкранного режима
+              </button>
+            )}
+          </div>
+        )}
         {source && loaded && hasFrame && (
           <>
             <div className="viewer-controls viewer-dock" role="group" aria-label="Инструменты просмотра">
               <button type="button" className="viewer-tool viewer-icon-tool" aria-label="Рука"
-                title="Перемещать схему" aria-pressed={hand} onClick={() => {
+                title="Перемещать схему (Пробел)" aria-pressed={hand} onClick={() => {
                   cancelDrag()
                   setSelecting(false)
                   setHand(previous => !previous)
@@ -477,7 +757,7 @@ export function DiagramViewer({
               </button>
               <button type="button" className={manualZoom === 1 ? 'viewer-tool is-active' : 'viewer-tool'}
                 aria-label="Масштаб 1:1" aria-pressed={manualZoom === 1}
-                onClick={() => setManualZoom(1)} disabled={!hasFrame || failed}>
+                onClick={() => applyManualZoom(1)} disabled={!hasFrame || failed}>
                 1:1
               </button>
               {onToggleFullscreen && <button type="button" className="viewer-tool viewer-icon-tool"
@@ -500,7 +780,9 @@ export function DiagramViewer({
               </button>}
             </div>
             <button type="button" className="viewer-minimap" aria-label="Мини-карта"
-              title="Мини-карта" onClick={seekMinimap} onKeyDown={panMinimap}>
+              title="Мини-карта" onClick={seekMinimap} onKeyDown={panMinimap}
+              onPointerDown={startMinimapDrag} onPointerMove={moveMinimapDrag}
+              onPointerUp={endMinimapDrag} onPointerCancel={endMinimapDrag} onLostPointerCapture={endMinimapDrag}>
               <span ref={minimap} className="viewer-minimap-map"
                 style={{ '--minimap-aspect': width / height } as CSSProperties}>
                 <img src={source} alt="" draggable={false} />
